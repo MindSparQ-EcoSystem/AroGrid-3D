@@ -25,16 +25,17 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.FlightLand
 import androidx.compose.material.icons.filled.FlightTakeoff
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
@@ -49,7 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -61,6 +64,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.TerrainProfileSample
 import com.example.engine.CameraFollowMode
 import com.example.engine.DroneTelemetry
 import com.example.engine.FlightState
@@ -90,7 +94,7 @@ fun TopTelemetryHudBar(
     onOfflineBadgeClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isOfflineRender = uiState.isUsingOfflineTiles || !isOnline || !uiState.hasValidGoogleMapsKey
+    val isOfflineRender = uiState.isOfflineActive || !isOnline
     val modeColor = when (telemetry.flightState) {
         FlightState.DISARMED -> TextSecondaryMuted
         FlightState.ARMED, FlightState.HOVER, FlightState.MANUAL -> TelemetryEmerald
@@ -117,7 +121,6 @@ fun TopTelemetryHudBar(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Row 1: Flight Mode + Online/Offline Chip + GPS + Battery
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -141,13 +144,13 @@ fun TopTelemetryHudBar(
                         )
                     }
 
-                    // Online / Offline Engine Pill (tappable to toggle Offline Mode)
+                    // Open-Source MapLibre / Offline Package Mode Toggle Pill
                     Surface(
                         color = if (isOfflineRender) CautionAmberContainer else AviationCyanContainer,
                         shape = RoundedCornerShape(50),
                         border = BorderStroke(
                             1.dp,
-                            if (isOfflineRender) CautionAmber.copy(alpha = 0.6f) else AviationCyan.copy(alpha = 0.55f)
+                            if (isOfflineRender) CautionAmber.copy(alpha = 0.65f) else AviationCyan.copy(alpha = 0.55f)
                         ),
                         modifier = Modifier
                             .testTag("toggle_offline_mode_pill")
@@ -160,16 +163,16 @@ fun TopTelemetryHudBar(
                         ) {
                             Icon(
                                 imageVector = if (isOfflineRender) Icons.Default.CloudOff else Icons.Default.Wifi,
-                                contentDescription = "Toggle offline map mode",
+                                contentDescription = "Toggle offline package mode",
                                 tint = if (isOfflineRender) CautionAmber else AviationCyan,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = when {
-                                    uiState.forceOfflineMode -> "OFFLINE CACHE"
-                                    !isOnline -> "NO NET · OFFLINE"
-                                    !uiState.hasValidGoogleMapsKey -> "3D TILES · ${uiState.offlineTileStyle.displayName.uppercase()}"
-                                    else -> "GOOGLE 3D · ${uiState.mapLayer.label.uppercase()}"
+                                    isOfflineRender && uiState.activeOfflinePackage != null ->
+                                        "OFFLINE · ${uiState.activeOfflinePackage.format}"
+                                    isOfflineRender -> "OFFLINE · 3D DEM"
+                                    else -> "MAPLIBRE · ${uiState.mapStyle.label.uppercase()}"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isOfflineRender) CautionAmber else AviationCyan,
@@ -214,21 +217,40 @@ fun TopTelemetryHudBar(
                     }
                 }
 
-                // Row 2: Live Tabular Telemetry Strip (ALT, SPD, V/S, DIST, HDG)
+                // Live Telemetry Strip: AGL, MSL, DEM GND, SPD, HOME, HDG
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    TelemetryMetric("ALT", "%.1fm".format(telemetry.altitudeMeters), AviationCyan)
-                    TelemetryMetric("SPD", "%.1fm/s".format(telemetry.groundSpeedMs), TextPrimaryLight)
-                    TelemetryMetric("V/S", "%+.1f".format(telemetry.velocityUp), TextSecondaryMuted)
-                    TelemetryMetric("HOME", "${telemetry.distanceFromHomeMeters.roundToInt()}m", TelemetryEmerald)
-                    TelemetryMetric("HDG", "%03d°".format(telemetry.yawDeg.roundToInt() % 360), CautionAmber)
+                    TelemetryMetric(
+                        label = "AGL",
+                        value = "%.1fm".format(telemetry.altitudeMeters),
+                        valueColor = if (telemetry.terrainClearanceWarning) AlertRed else AviationCyan
+                    )
+                    TelemetryMetric(
+                        label = "MSL",
+                        value = "${telemetry.altitudeMsl.roundToInt()}m",
+                        valueColor = TextPrimaryLight
+                    )
+                    TelemetryMetric(
+                        label = "DEM",
+                        value = "${telemetry.groundElevationMsl.roundToInt()}m",
+                        valueColor = TelemetryEmerald
+                    )
+                    TelemetryMetric(
+                        label = "SPD",
+                        value = "%.1fm/s".format(telemetry.groundSpeedMs),
+                        valueColor = TextPrimaryLight
+                    )
+                    TelemetryMetric(
+                        label = "HOME",
+                        value = "${telemetry.distanceFromHomeMeters.roundToInt()}m",
+                        valueColor = CautionAmber
+                    )
                 }
             }
         }
 
-        // Compass Heading Tape
         CompassHeadingTape(
             headingDeg = telemetry.yawDeg,
             homeBearingDeg = telemetry.bearingToHomeDeg,
@@ -242,17 +264,8 @@ fun TopTelemetryHudBar(
 @Composable
 private fun TelemetryMetric(label: String, value: String, valueColor: Color) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondaryMuted
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium,
-            color = valueColor,
-            fontWeight = FontWeight.Bold
-        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = TextSecondaryMuted)
+        Text(text = value, style = MaterialTheme.typography.labelMedium, color = valueColor, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -270,7 +283,7 @@ fun CompassHeadingTape(
     ) {
         Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
             val centerX = size.width / 2f
-            val pxPerDeg = size.width / 120f // 120° FOV on tape
+            val pxPerDeg = size.width / 120f
 
             val textPaint = android.graphics.Paint().apply {
                 color = android.graphics.Color.parseColor("#B6C8DF")
@@ -287,14 +300,8 @@ fun CompassHeadingTape(
                 val x = centerX + delta * pxPerDeg
                 if (x in 12f..(size.width - 12f)) {
                     val cardinal = when (tickDeg) {
-                        0 -> "N"
-                        45 -> "NE"
-                        90 -> "E"
-                        135 -> "SE"
-                        180 -> "S"
-                        225 -> "SW"
-                        270 -> "W"
-                        315 -> "NW"
+                        0 -> "N"; 45 -> "NE"; 90 -> "E"; 135 -> "SE"
+                        180 -> "S"; 225 -> "SW"; 270 -> "W"; 315 -> "NW"
                         else -> null
                     }
                     drawLine(
@@ -309,16 +316,9 @@ fun CompassHeadingTape(
                 }
             }
 
-            // Home Bearing Diamond Marker
             val homeDelta = GeodeticMath.shortestAngleDeltaDeg(headingDeg, homeBearingDeg)
             val hx = (centerX + homeDelta * pxPerDeg).coerceIn(10f, size.width - 10f)
-            drawCircle(
-                color = TelemetryEmerald,
-                radius = 3.2.dp.toPx(),
-                center = Offset(hx, size.height - 4.dp.toPx())
-            )
-
-            // Center lubber needle
+            drawCircle(color = TelemetryEmerald, radius = 3.2.dp.toPx(), center = Offset(hx, size.height - 4.dp.toPx()))
             drawLine(
                 color = CautionAmber,
                 start = Offset(centerX, 0f),
@@ -330,9 +330,6 @@ fun CompassHeadingTape(
     }
 }
 
-/**
- * Compact Live Aviation Attitude Indicator (Artificial Horizon showing Pitch & Roll in real time).
- */
 @Composable
 fun AttitudeIndicatorBadge(
     pitchDeg: Float,
@@ -351,14 +348,12 @@ fun AttitudeIndicatorBadge(
 
             rotate(degrees = -rollDeg, pivot = c) {
                 val pitchShiftY = (pitchDeg / 25f) * (r * 0.65f)
-                // Horizon line
                 drawLine(
                     color = AviationCyan,
                     start = Offset(c.x - r * 0.85f, c.y + pitchShiftY),
                     end = Offset(c.x + r * 0.85f, c.y + pitchShiftY),
                     strokeWidth = 1.6.dp.toPx()
                 )
-                // +10° / -10° pitch ladder ticks
                 drawLine(
                     color = TelemetryEmerald.copy(alpha = 0.65f),
                     start = Offset(c.x - r * 0.35f, c.y + pitchShiftY - r * 0.32f),
@@ -373,7 +368,6 @@ fun AttitudeIndicatorBadge(
                 )
             }
 
-            // Fixed aircraft wings reticle in center
             drawLine(
                 color = CautionAmber,
                 start = Offset(c.x - 10.dp.toPx(), c.y),
@@ -389,12 +383,7 @@ fun AttitudeIndicatorBadge(
                 cap = StrokeCap.Round
             )
             drawCircle(color = CautionAmber, radius = 2.dp.toPx(), center = c)
-            drawCircle(
-                color = HudBorderSubtle,
-                radius = r,
-                center = c,
-                style = Stroke(width = 1.dp.toPx())
-            )
+            drawCircle(color = HudBorderSubtle, radius = r, center = c, style = Stroke(width = 1.dp.toPx()))
         }
     }
 }
@@ -406,10 +395,10 @@ fun RightFlightActionRail(
     onTakeoffLand: () -> Unit,
     onRth: () -> Unit,
     onCycleCamera: () -> Unit,
-    onCycleMapLayer: () -> Unit,
+    onCycleMapStyle: () -> Unit,
     onTogglePlanMode: () -> Unit,
     onOpenMissions: () -> Unit,
-    onOpenOfflineMaps: () -> Unit,
+    onOpenOfflinePackages: () -> Unit,
     onOpenSettings: () -> Unit,
     onRequestGpsHome: () -> Unit,
     modifier: Modifier = Modifier
@@ -421,7 +410,6 @@ fun RightFlightActionRail(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.End
     ) {
-        // Primary Takeoff / Land Action Button
         HudActionButton(
             icon = if (isAirborne) Icons.Default.FlightLand else Icons.Default.FlightTakeoff,
             label = if (isAirborne) "LAND" else "TAKEOFF",
@@ -432,7 +420,6 @@ fun RightFlightActionRail(
             onClick = onTakeoffLand
         )
 
-        // Return to Home (RTH)
         HudActionButton(
             icon = Icons.Default.Home,
             label = "RTH",
@@ -443,7 +430,6 @@ fun RightFlightActionRail(
             onClick = onRth
         )
 
-        // 3D Camera Perspective Toggle
         HudActionButton(
             icon = Icons.Default.Videocam,
             label = when (uiState.cameraMode) {
@@ -458,18 +444,16 @@ fun RightFlightActionRail(
             onClick = onCycleCamera
         )
 
-        // Map Layer / Offline Tile Style Cycle
         HudActionButton(
             icon = Icons.Default.Layers,
-            label = "LAYER",
+            label = "STYLE",
             accent = TextPrimaryLight,
             highlighted = false,
-            testTagName = "map_layer_button",
-            contentDesc = "Switch map layer or tile style",
-            onClick = onCycleMapLayer
+            testTagName = "map_style_button",
+            contentDesc = "Switch MapLibre vector or DEM style",
+            onClick = onCycleMapStyle
         )
 
-        // Waypoint Mission Planning Mode Toggle
         HudActionButton(
             icon = Icons.Default.Route,
             label = "PLAN",
@@ -480,7 +464,6 @@ fun RightFlightActionRail(
             onClick = onTogglePlanMode
         )
 
-        // Saved Missions & Flight Logs
         HudActionButton(
             icon = Icons.Outlined.FolderCopy,
             label = "MISSIONS",
@@ -491,31 +474,29 @@ fun RightFlightActionRail(
             onClick = onOpenMissions
         )
 
-        // Offline Maps Cache Manager
         HudActionButton(
-            icon = Icons.Default.DownloadForOffline,
+            icon = Icons.Default.Map,
             label = "OFFLINE",
             accent = AviationCyan,
-            highlighted = false,
-            testTagName = "offline_maps_button",
-            contentDesc = "Open offline map region cache manager",
-            onClick = onOpenOfflineMaps
+            highlighted = uiState.isOfflineActive,
+            testTagName = "offline_packages_button",
+            contentDesc = "Open offline PMTiles and MBTiles package manager",
+            onClick = onOpenOfflinePackages
         )
 
-        // GPS Home + Flight Physics Settings compact row
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             HudCompactIconButton(
                 icon = Icons.Default.GpsFixed,
                 tint = TelemetryEmerald,
                 testTagName = "gps_home_button",
-                contentDesc = "Set home point to current GPS location",
+                contentDesc = "Set home point using Android native GPS",
                 onClick = onRequestGpsHome
             )
             HudCompactIconButton(
                 icon = Icons.Default.Tune,
                 tint = TextPrimaryLight,
                 testTagName = "settings_button",
-                contentDesc = "Open flight physics and safety settings",
+                contentDesc = "Open terrain and flight physics settings",
                 onClick = onOpenSettings
             )
         }
@@ -547,19 +528,9 @@ private fun HudActionButton(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(18.dp)
-            )
+            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-                fontWeight = FontWeight.Bold
-            )
+            Text(text = label, style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -583,20 +554,24 @@ private fun HudCompactIconButton(
             .clickable(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
+            Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         }
     }
 }
 
+/**
+ * Waypoint Mission Planner Bar upgraded with a live Copernicus/Nepal DEM Terrain Elevation Profile
+ * & Terrain-Following toggle to validate hill/ridge clearance before takeoff!
+ */
 @Composable
 fun WaypointPlanningBar(
     waypoints: List<WaypointDraft>,
+    terrainProfile: List<TerrainProfileSample>,
+    terrainFollowingEnabled: Boolean,
+    minClearanceMeters: Float,
+    hasTerrainRisk: Boolean,
     totalDistanceMeters: Double,
+    onToggleTerrainFollow: () -> Unit,
     onUndo: () -> Unit,
     onClear: () -> Unit,
     onSaveMission: () -> Unit,
@@ -606,7 +581,7 @@ fun WaypointPlanningBar(
     Surface(
         color = HudSurfaceGlass,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.2.dp, CautionAmber.copy(alpha = 0.75f)),
+        border = BorderStroke(1.2.dp, if (hasTerrainRisk) AlertRed else CautionAmber.copy(alpha = 0.78f)),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -618,11 +593,11 @@ fun WaypointPlanningBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "WAYPOINT MISSION PLANNER",
+                        text = if (hasTerrainRisk) "TERRAIN CLEARANCE WARNING" else "3D TERRAIN MISSION PLANNER",
                         style = MaterialTheme.typography.labelMedium,
-                        color = CautionAmber,
+                        color = if (hasTerrainRisk) AlertRed else CautionAmber,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -632,6 +607,46 @@ fun WaypointPlanningBar(
                         color = TextSecondaryMuted
                     )
                 }
+
+                // Terrain-Following Toggle Pill
+                Surface(
+                    color = if (terrainFollowingEnabled) TelemetryEmeraldContainer else CockpitObsidian.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, if (terrainFollowingEnabled) TelemetryEmerald else HudBorderSubtle),
+                    modifier = Modifier
+                        .testTag("toggle_terrain_follow_chip")
+                        .clickable(onClick = onToggleTerrainFollow)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Terrain,
+                            contentDescription = "Toggle terrain-following altitude",
+                            tint = if (terrainFollowingEnabled) TelemetryEmerald else TextSecondaryMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (terrainFollowingEnabled) "TERRAIN FOLLOW" else "FIXED ALT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (terrainFollowingEnabled) TelemetryEmerald else TextSecondaryMuted,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // Live Copernicus DEM Elevation Profile Chart (Ground Terrain vs. Planned Flight Path)
+            if (terrainProfile.size >= 2) {
+                TerrainElevationProfileStrip(
+                    samples = terrainProfile,
+                    minClearanceMeters = minClearanceMeters,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(62.dp)
+                )
             }
 
             Row(
@@ -675,6 +690,88 @@ fun WaypointPlanningBar(
                     modifier = Modifier.weight(1.1f)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TerrainElevationProfileStrip(
+    samples: List<TerrainProfileSample>,
+    minClearanceMeters: Float,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = CockpitObsidian.copy(alpha = 0.82f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, HudBorderSubtle),
+        modifier = modifier
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 8.dp, vertical = 6.dp)) {
+            if (samples.size < 2) return@Canvas
+            val maxDist = samples.last().distanceMeters.coerceAtLeast(1.0)
+            val minElev = samples.minOf { minOf(it.groundElevationMsl, it.plannedAltitudeMsl) } - 12f
+            val maxElev = samples.maxOf { maxOf(it.groundElevationMsl, it.plannedAltitudeMsl) } + 18f
+            val elevRange = (maxElev - minElev).coerceAtLeast(30f)
+
+            fun toX(dist: Double): Float = ((dist / maxDist) * size.width).toFloat()
+            fun toY(msl: Float): Float = size.height - ((msl - minElev) / elevRange) * size.height
+
+            // Filled Terrain Ground Profile Polygon
+            val terrainFill = Path().apply {
+                moveTo(0f, size.height)
+                samples.forEach { s -> lineTo(toX(s.distanceMeters), toY(s.groundElevationMsl)) }
+                lineTo(size.width, size.height)
+                close()
+            }
+            drawPath(
+                path = terrainFill,
+                brush = Brush.verticalGradient(
+                    colors = listOf(TelemetryEmerald.copy(alpha = 0.36f), TelemetryEmerald.copy(alpha = 0.05f))
+                )
+            )
+
+            // Terrain Ground Contour Line
+            val terrainLine = Path()
+            samples.forEachIndexed { idx, s ->
+                val x = toX(s.distanceMeters)
+                val y = toY(s.groundElevationMsl)
+                if (idx == 0) terrainLine.moveTo(x, y) else terrainLine.lineTo(x, y)
+            }
+            drawPath(path = terrainLine, color = TelemetryEmerald, style = Stroke(width = 1.6.dp.toPx()))
+
+            // Planned Drone Altitude Line (turns red on segments violating minimum clearance!)
+            for (i in 0 until samples.lastIndex) {
+                val a = samples[i]
+                val b = samples[i + 1]
+                val unsafe = a.clearanceAgl < minClearanceMeters || b.clearanceAgl < minClearanceMeters
+                drawLine(
+                    color = if (unsafe) AlertRed else AviationCyan,
+                    start = Offset(toX(a.distanceMeters), toY(a.plannedAltitudeMsl)),
+                    end = Offset(toX(b.distanceMeters), toY(b.plannedAltitudeMsl)),
+                    strokeWidth = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Waypoint Nodes on Flight Curve
+            samples.filter { it.waypointIndex != null }.forEach { wpSample ->
+                val x = toX(wpSample.distanceMeters)
+                val y = toY(wpSample.plannedAltitudeMsl)
+                drawCircle(
+                    color = if (wpSample.clearanceAgl < minClearanceMeters) AlertRed else CautionAmber,
+                    radius = 3.5.dp.toPx(),
+                    center = Offset(x, y)
+                )
+            }
+
+            // Min / Max MSL Labels
+            val labelPaint = android.graphics.Paint().apply {
+                color = android.graphics.Color.parseColor("#8FA3BF")
+                textSize = 8.5f * density
+                isAntiAlias = true
+            }
+            drawContext.canvas.nativeCanvas.drawText("${maxElev.roundToInt()}m MSL", 2f, 9.dp.toPx(), labelPaint)
+            drawContext.canvas.nativeCanvas.drawText("${minElev.roundToInt()}m", 2f, size.height - 2f, labelPaint)
         }
     }
 }
@@ -731,11 +828,14 @@ fun SafetyAndStatusBanners(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        AnimatedVisibility(
-            visible = telemetry.geofenceWarning,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
+        AnimatedVisibility(visible = telemetry.terrainClearanceWarning, enter = fadeIn(), exit = fadeOut()) {
+            AlertBannerPill(
+                text = "LOW TERRAIN CLEARANCE (${telemetry.altitudeMeters.roundToInt()}m AGL)",
+                bgColor = AlertRedContainer,
+                accentColor = AlertRed
+            )
+        }
+        AnimatedVisibility(visible = telemetry.geofenceWarning, enter = fadeIn(), exit = fadeOut()) {
             AlertBannerPill(
                 text = "GEOFENCE LIMIT REACHED",
                 bgColor = AlertRedContainer,
@@ -753,11 +853,7 @@ fun SafetyAndStatusBanners(
                 accentColor = CautionAmber
             )
         }
-        AnimatedVisibility(
-            visible = statusMessage != null,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
+        AnimatedVisibility(visible = statusMessage != null, enter = fadeIn(), exit = fadeOut()) {
             statusMessage?.let { msg ->
                 Surface(
                     color = HudSurfaceGlass,
@@ -788,18 +884,8 @@ private fun AlertBannerPill(text: String, bgColor: Color, accentColor: Color) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = accentColor,
-                fontWeight = FontWeight.Bold
-            )
+            Icon(imageVector = Icons.Default.Warning, contentDescription = null, tint = accentColor, modifier = Modifier.size(14.dp))
+            Text(text = text, style = MaterialTheme.typography.labelMedium, color = accentColor, fontWeight = FontWeight.Bold)
         }
     }
 }

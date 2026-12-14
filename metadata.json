@@ -1,6 +1,6 @@
 {
   "name": "AeroGrid 3D",
-  "description": "Offline-first 3D drone flight simulator and Ground Control Station with Google Maps, local cached map tiles, Mode 2 dual joysticks, waypoint auto-flight, and live aviation HUD.",
+  "description": "100% open-source offline-first 3D drone simulator and Ground Control Station using MapLibre Native, OpenFreeMap OSM data, Copernicus DEM terrain, local PMTiles/MBTiles packages, Mode 2 joysticks, and terrain-following waypoint missions.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

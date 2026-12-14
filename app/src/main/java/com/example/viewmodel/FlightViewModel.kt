@@ -1,20 +1,20 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.BuildConfig
 import com.example.data.AeroGridDatabase
 import com.example.data.ConnectivityMonitor
-import com.example.data.DownloadProgress
+import com.example.data.CopernicusTerrainEngine
 import com.example.data.FlightLogEntity
 import com.example.data.FlightRepository
 import com.example.data.MissionEntity
 import com.example.data.MissionWithWaypoints
-import com.example.data.OfflineRegionEntity
-import com.example.data.OfflineTileManager
-import com.example.data.OfflineTileStyle
-import com.example.data.SlippyMapMath
+import com.example.data.NepalFlightSector
+import com.example.data.OfflineMapPackageManager
+import com.example.data.OfflinePackageEntity
+import com.example.data.TerrainProfileSample
 import com.example.data.WaypointEntity
 import com.example.engine.CameraFollowMode
 import com.example.engine.DronePhysicsEngine
@@ -24,7 +24,7 @@ import com.example.engine.FlightState
 import com.example.engine.GeoPoint
 import com.example.engine.GeodeticMath
 import com.example.engine.JoystickInput
-import com.example.engine.MapLayerMode
+import com.example.engine.MapStyleMode
 import com.example.engine.MissionFinishAction
 import com.example.engine.WaypointDraft
 import kotlinx.coroutines.Dispatchers
@@ -41,77 +41,72 @@ import kotlinx.coroutines.launch
 enum class ActiveSheet {
     NONE,
     MISSIONS_AND_LOGS,
-    OFFLINE_MAPS,
+    OFFLINE_PACKAGES,
     FLIGHT_SETTINGS,
     WAYPOINT_EDITOR
 }
 
-data class MapViewportBounds(
-    val centerLat: Double = DroneTelemetry.DEFAULT_HOME_LAT,
-    val centerLng: Double = DroneTelemetry.DEFAULT_HOME_LNG,
-    val minLat: Double = DroneTelemetry.DEFAULT_HOME_LAT - 0.012,
-    val maxLat: Double = DroneTelemetry.DEFAULT_HOME_LAT + 0.012,
-    val minLng: Double = DroneTelemetry.DEFAULT_HOME_LNG - 0.014,
-    val maxLng: Double = DroneTelemetry.DEFAULT_HOME_LNG + 0.014,
-    val zoom: Float = 16.2f
-)
-
 data class FlightUiState(
     val cameraMode: CameraFollowMode = CameraFollowMode.CHASE_3D,
-    val mapLayer: MapLayerMode = MapLayerMode.HYBRID,
+    val mapStyle: MapStyleMode = MapStyleMode.MAPLIBRE_TERRAIN_DEM,
     val forceOfflineMode: Boolean = false,
-    val offlineTileStyle: OfflineTileStyle = OfflineTileStyle.DARK_MATTER,
-    val hasValidGoogleMapsKey: Boolean = false,
+    val activeOfflinePackage: OfflinePackageEntity? = null,
+    val activeNepalSectorId: String = "butwal_palpa",
     val isMissionPlanningMode: Boolean = false,
     val draftWaypoints: List<WaypointDraft> = emptyList(),
+    val missionTerrainProfile: List<TerrainProfileSample> = emptyList(),
     val selectedWaypointId: Int? = null,
     val activeMissionName: String? = null,
     val flightTrail: List<GeoPoint> = emptyList(),
     val settings: FlightSettings = FlightSettings(),
     val activeSheet: ActiveSheet = ActiveSheet.NONE,
-    val viewportBounds: MapViewportBounds = MapViewportBounds(),
     val focusCameraTarget: Pair<GeoPoint, Float>? = null,
     val statusBannerMessage: String? = null
 ) {
-    val isUsingOfflineTiles: Boolean
-        get() = forceOfflineMode || mapLayer == MapLayerMode.OFFLINE_CACHE
+    val isOfflineActive: Boolean
+        get() = forceOfflineMode || mapStyle == MapStyleMode.OFFLINE_PACKAGE
+
+    val hasMissionTerrainRisk: Boolean
+        get() = missionTerrainProfile.any { it.clearanceAgl < settings.minTerrainClearanceMeters }
 }
 
 class FlightViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = AeroGridDatabase.getInstance(application)
     private val repository = FlightRepository(database.droneDao())
-    val tileManager = OfflineTileManager(application)
+    val packageManager = OfflineMapPackageManager(application)
+    val terrainEngine = CopernicusTerrainEngine(application)
     private val connectivityMonitor = ConnectivityMonitor(application)
     private val physicsEngine = DronePhysicsEngine()
 
-    private val hasGoogleKey: Boolean = BuildConfig.MAPS_API_KEY.isNotBlank() &&
-        BuildConfig.MAPS_API_KEY != "YOUR_GOOGLE_MAPS_API_KEY" &&
-        !BuildConfig.MAPS_API_KEY.startsWith("MY_")
+    private val initialGround = terrainEngine.sampleGroundElevationMsl(
+        DroneTelemetry.DEFAULT_HOME_LAT,
+        DroneTelemetry.DEFAULT_HOME_LNG
+    )
 
-    private val _telemetry = MutableStateFlow(DroneTelemetry())
-    val telemetry: StateFlow<DroneTelemetry> = _telemetry.asStateFlow()
-
-    private val _uiState = MutableStateFlow(
-        FlightUiState(
-            hasValidGoogleMapsKey = hasGoogleKey,
-            mapLayer = if (hasGoogleKey) MapLayerMode.HYBRID else MapLayerMode.OFFLINE_CACHE
+    private val _telemetry = MutableStateFlow(
+        DroneTelemetry(
+            groundElevationMsl = initialGround,
+            altitudeMsl = initialGround,
+            homeGroundElevationMsl = initialGround
         )
     )
+    val telemetry: StateFlow<DroneTelemetry> = _telemetry.asStateFlow()
+
+    private val _uiState = MutableStateFlow(FlightUiState())
     val uiState: StateFlow<FlightUiState> = _uiState.asStateFlow()
 
     private val _joystickInput = MutableStateFlow(JoystickInput())
     val joystickInput: StateFlow<JoystickInput> = _joystickInput.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = connectivityMonitor.isOnline
-    val tileRevision: StateFlow<Long> = tileManager.tileRevision
-    val activeDownload: StateFlow<DownloadProgress?> = tileManager.activeDownload
-    val totalCacheBytes: StateFlow<Long> = tileManager.totalCacheBytes
+    val demRevision: StateFlow<Long> = terrainEngine.demRevision
+    val totalPackageBytes: StateFlow<Long> = packageManager.totalStorageBytes
 
     val savedMissions: StateFlow<List<MissionWithWaypoints>> = repository.missions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val offlineRegions: StateFlow<List<OfflineRegionEntity>> = repository.offlineRegions
+    val offlinePackages: StateFlow<List<OfflinePackageEntity>> = repository.offlinePackages
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val flightLogs: StateFlow<List<FlightLogEntity>> = repository.flightLogs
@@ -123,7 +118,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.seedStarterMissionsIfEmpty()
+            repository.seedStarterDataIfEmpty()
         }
         startPhysicsLoop()
     }
@@ -132,21 +127,24 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             var lastNanos = System.nanoTime()
             while (isActive) {
-                delay(16L) // ~60 Hz flight simulation loop
+                delay(16L) // ~60 Hz flight loop
                 val now = System.nanoTime()
                 val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
                 lastNanos = now
 
+                val allowOnlineDem = isOnline.value && !_uiState.value.isOfflineActive
                 val current = _telemetry.value
                 val (next, justLanded) = physicsEngine.step(
                     current = current,
                     joystick = _joystickInput.value,
                     settings = _uiState.value.settings,
-                    dtRawSec = dt
+                    dtRawSec = dt,
+                    sampleGroundElevationMsl = { lat, lng ->
+                        terrainEngine.sampleGroundElevationMsl(lat, lng, allowOnlineDem, viewModelScope)
+                    }
                 )
                 _telemetry.value = next
 
-                // Record breadcrumb trail every ~4 meters while airborne
                 if (next.flightState.isAirborne) {
                     val prev = lastTrailPoint
                     val movedEnough = prev == null || GeodeticMath.distanceMeters(
@@ -156,8 +154,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                         val pt = next.position
                         lastTrailPoint = pt
                         _uiState.update { state ->
-                            val updatedTrail = (state.flightTrail + pt).takeLast(240)
-                            state.copy(flightTrail = updatedTrail)
+                            state.copy(flightTrail = (state.flightTrail + pt).takeLast(240))
                         }
                     }
                 }
@@ -184,43 +181,37 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             repository.insertFlightLog(log)
         }
-        showTransientBanner("Flight landed & logged (${log.durationSeconds}s · ${log.distanceFlownMeters.toInt()}m)")
+        showTransientBanner("Landed & logged (${log.durationSeconds}s · ${log.distanceFlownMeters.toInt()}m)")
     }
 
-    // --- Mode 2 Virtual Joystick Handlers ---
+    // --- Mode 2 Virtual Joysticks ---
 
     fun updateLeftStick(yaw: Float, throttle: Float) {
         _joystickInput.update {
-            it.copy(
-                yaw = yaw.coerceIn(-1f, 1f),
-                throttle = throttle.coerceIn(-1f, 1f)
-            )
+            it.copy(yaw = yaw.coerceIn(-1f, 1f), throttle = throttle.coerceIn(-1f, 1f))
         }
     }
 
     fun updateRightStick(roll: Float, pitch: Float) {
         _joystickInput.update {
-            it.copy(
-                roll = roll.coerceIn(-1f, 1f),
-                pitch = pitch.coerceIn(-1f, 1f)
-            )
+            it.copy(roll = roll.coerceIn(-1f, 1f), pitch = pitch.coerceIn(-1f, 1f))
         }
     }
 
-    // --- Primary Flight Commands ---
+    // --- Flight Control Commands ---
 
     fun onTakeoffOrLandClicked() {
         val current = _telemetry.value
         if (current.flightState == FlightState.DISARMED || current.flightState == FlightState.ARMED) {
             if (current.batteryPercent <= 10f) {
-                showTransientBanner("Battery too low — swap battery in Settings first")
+                showTransientBanner("Battery too low — swap battery in Settings")
                 return
             }
             sessionStartEpochMs = System.currentTimeMillis()
             lastTrailPoint = current.position
             _uiState.update { it.copy(flightTrail = listOf(current.position), isMissionPlanningMode = false) }
             _telemetry.value = physicsEngine.startTakeoff(current)
-            showTransientBanner("Motors Armed · Climbing to 15m hover")
+            showTransientBanner("Motors Armed · Climbing to 15m AGL")
         } else {
             _telemetry.value = physicsEngine.startLanding(current)
             showTransientBanner("Auto-Landing initiated")
@@ -234,7 +225,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         _telemetry.value = physicsEngine.startRth(current, _uiState.value.settings)
-        showTransientBanner("Return-to-Home active · Safe Alt ${_uiState.value.settings.rthAltitudeMeters.toInt()}m")
+        showTransientBanner("RTH Active · Safe Alt ${_uiState.value.settings.rthAltitudeMeters.toInt()}m AGL")
     }
 
     fun onEmergencyStopClicked() {
@@ -245,32 +236,48 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
 
     fun swapBatteryToFull() {
         _telemetry.update { it.copy(batteryPercent = 100f, lowBatteryRthTriggered = false) }
-        showTransientBanner("Fresh battery installed (100%)")
+        showTransientBanner("Battery swapped (100%)")
     }
 
-    fun setHomeLocation(latitude: Double, longitude: Double, moveDroneIfDisarmed: Boolean = true) {
+    fun setHomeLocation(latitude: Double, longitude: Double, moveDroneIfDisarmed: Boolean = true, label: String? = null) {
+        val groundMsl = terrainEngine.sampleGroundElevationMsl(latitude, longitude)
         _telemetry.update { current ->
             val shouldMove = moveDroneIfDisarmed && !current.flightState.isAirborne
+            val newLat = if (shouldMove) latitude else current.latitude
+            val newLng = if (shouldMove) longitude else current.longitude
+            val droneGround = if (shouldMove) groundMsl else current.groundElevationMsl
             current.copy(
                 homeLatitude = latitude,
                 homeLongitude = longitude,
-                latitude = if (shouldMove) latitude else current.latitude,
-                longitude = if (shouldMove) longitude else current.longitude,
-                distanceFromHomeMeters = if (shouldMove) 0.0 else GeodeticMath.distanceMeters(
-                    latitude, longitude, current.latitude, current.longitude
-                )
+                homeGroundElevationMsl = groundMsl,
+                latitude = newLat,
+                longitude = newLng,
+                groundElevationMsl = droneGround,
+                altitudeMsl = droneGround + current.altitudeMeters,
+                distanceFromHomeMeters = if (shouldMove) 0.0 else GeodeticMath.distanceMeters(latitude, longitude, newLat, newLng)
             )
         }
         _uiState.update {
             it.copy(
                 flightTrail = emptyList(),
-                focusCameraTarget = GeoPoint(latitude, longitude) to 16.5f
+                focusCameraTarget = GeoPoint(latitude, longitude) to 15.6f
             )
         }
-        showTransientBanner("Home Point updated to %.4f, %.4f".format(latitude, longitude))
+        recomputeTerrainProfile()
+        showTransientBanner(label ?: "Home updated · Ground ${groundMsl.toInt()}m MSL")
     }
 
-    // --- Camera & Map Layer Controls ---
+    fun selectNepalSector(sector: NepalFlightSector) {
+        _uiState.update { it.copy(activeNepalSectorId = sector.id, activeSheet = ActiveSheet.NONE) }
+        setHomeLocation(
+            latitude = sector.latitude,
+            longitude = sector.longitude,
+            moveDroneIfDisarmed = true,
+            label = "${sector.name} · Base ${sector.baseElevationMsl.toInt()}m MSL"
+        )
+    }
+
+    // --- Camera & MapLibre Style Controls ---
 
     fun cycleCameraMode() {
         _uiState.update { state ->
@@ -283,34 +290,16 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setCameraMode(mode: CameraFollowMode) {
-        _uiState.update { it.copy(cameraMode = mode) }
-    }
-
-    fun cycleMapLayer() {
+    fun cycleMapStyle() {
         _uiState.update { state ->
-            val available = if (state.hasValidGoogleMapsKey && !state.forceOfflineMode) {
-                listOf(
-                    MapLayerMode.HYBRID,
-                    MapLayerMode.SATELLITE,
-                    MapLayerMode.TERRAIN,
-                    MapLayerMode.TACTICAL_DARK,
-                    MapLayerMode.OFFLINE_CACHE
-                )
-            } else {
-                listOf(MapLayerMode.OFFLINE_CACHE)
-            }
-            if (available.size == 1) {
-                // Cycle offline tile style instead!
-                val styles = OfflineTileStyle.entries
-                val nextStyle = styles[(styles.indexOf(state.offlineTileStyle) + 1) % styles.size]
-                state.copy(offlineTileStyle = nextStyle)
-            } else {
-                val idx = available.indexOf(state.mapLayer)
-                val next = available[(idx + 1) % available.size]
-                state.copy(mapLayer = next)
-            }
+            val styles = MapStyleMode.entries
+            val next = styles[(styles.indexOf(state.mapStyle) + 1) % styles.size]
+            state.copy(
+                mapStyle = next,
+                forceOfflineMode = next == MapStyleMode.OFFLINE_PACKAGE
+            )
         }
+        showTransientBanner("Map Style: ${_uiState.value.mapStyle.label}")
     }
 
     fun toggleForceOfflineMode() {
@@ -318,37 +307,69 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             val nextOffline = !state.forceOfflineMode
             state.copy(
                 forceOfflineMode = nextOffline,
-                mapLayer = if (nextOffline) MapLayerMode.OFFLINE_CACHE
-                else if (state.hasValidGoogleMapsKey) MapLayerMode.HYBRID else MapLayerMode.OFFLINE_CACHE
+                mapStyle = if (nextOffline) MapStyleMode.OFFLINE_PACKAGE else MapStyleMode.MAPLIBRE_TERRAIN_DEM
             )
         }
-        val modeText = if (_uiState.value.forceOfflineMode) "Offline Cached Tiles Mode ON" else "Online Map Mode ON"
-        showTransientBanner(modeText)
-    }
-
-    fun setOfflineTileStyle(style: OfflineTileStyle) {
-        _uiState.update { it.copy(offlineTileStyle = style) }
-    }
-
-    fun updateViewportBounds(bounds: MapViewportBounds) {
-        _uiState.update { it.copy(viewportBounds = bounds) }
+        val msg = if (_uiState.value.forceOfflineMode) {
+            "Offline Mode ON · Zero Network · Local DEM/Packages"
+        } else {
+            "Online Mode · MapLibre OpenFreeMap + Copernicus DEM"
+        }
+        showTransientBanner(msg)
     }
 
     fun clearFocusCameraTarget() {
         _uiState.update { it.copy(focusCameraTarget = null) }
     }
 
-    fun focusMapOn(lat: Double, lng: Double, zoom: Float = 15.8f) {
-        _uiState.update {
-            it.copy(
-                cameraMode = CameraFollowMode.ORBIT_3D,
-                focusCameraTarget = GeoPoint(lat, lng) to zoom,
-                activeSheet = ActiveSheet.NONE
-            )
+    // --- Offline PMTiles / MBTiles Package Management ---
+
+    fun importOfflinePackageUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = packageManager.importLocalPackage(uri)
+            if (result.success && result.entity != null) {
+                val id = repository.insertOfflinePackage(result.entity)
+                val saved = result.entity.copy(id = id)
+                activateOfflinePackage(saved)
+            }
+            showTransientBanner(result.message)
         }
     }
 
-    // --- Waypoint Mission Planning & Execution ---
+    fun activateOfflinePackage(pkg: OfflinePackageEntity) {
+        _uiState.update {
+            it.copy(
+                activeOfflinePackage = pkg,
+                forceOfflineMode = true,
+                mapStyle = MapStyleMode.OFFLINE_PACKAGE,
+                activeSheet = ActiveSheet.NONE,
+                focusCameraTarget = GeoPoint(pkg.centerLat, pkg.centerLng) to 14.8f
+            )
+        }
+        setHomeLocation(
+            latitude = pkg.centerLat,
+            longitude = pkg.centerLng,
+            moveDroneIfDisarmed = true,
+            label = "Offline Active: ${pkg.name}"
+        )
+    }
+
+    fun deleteOfflinePackage(pkg: OfflinePackageEntity) {
+        if (pkg.isBuiltIn) {
+            showTransientBanner("Built-in Nepal DEM starter packs cannot be deleted")
+            return
+        }
+        viewModelScope.launch {
+            packageManager.deleteLocalPackageFile(pkg)
+            repository.deleteOfflinePackage(pkg.id)
+            _uiState.update { state ->
+                if (state.activeOfflinePackage?.id == pkg.id) state.copy(activeOfflinePackage = null) else state
+            }
+            showTransientBanner("Removed offline package '${pkg.name}'")
+        }
+    }
+
+    // --- Waypoint Mission Planner + Terrain-Following Validation ---
 
     fun toggleMissionPlanningMode() {
         _uiState.update { state ->
@@ -358,6 +379,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                 cameraMode = if (entering) CameraFollowMode.TOP_DOWN else CameraFollowMode.CHASE_3D
             )
         }
+        recomputeTerrainProfile()
     }
 
     fun addWaypointOnMapTap(latitude: Double, longitude: Double) {
@@ -366,11 +388,12 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             id = nextWaypointDraftId++,
             latitude = latitude,
             longitude = longitude,
-            altitudeMeters = 40f,
+            altitudeMeters = 42f,
             speedMs = 11f,
             hoverSeconds = 2
         )
         _uiState.update { it.copy(draftWaypoints = it.draftWaypoints + newWp, activeMissionName = null) }
+        recomputeTerrainProfile()
     }
 
     fun selectWaypointForEdit(waypointId: Int) {
@@ -389,6 +412,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+        recomputeTerrainProfile()
     }
 
     fun removeWaypointDraft(id: Int) {
@@ -399,16 +423,42 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                 activeSheet = if (state.activeSheet == ActiveSheet.WAYPOINT_EDITOR) ActiveSheet.NONE else state.activeSheet
             )
         }
+        recomputeTerrainProfile()
     }
 
     fun undoLastWaypoint() {
-        _uiState.update { state ->
-            state.copy(draftWaypoints = state.draftWaypoints.dropLast(1))
-        }
+        _uiState.update { it.copy(draftWaypoints = it.draftWaypoints.dropLast(1)) }
+        recomputeTerrainProfile()
     }
 
     fun clearDraftWaypoints() {
-        _uiState.update { it.copy(draftWaypoints = emptyList(), activeMissionName = null) }
+        _uiState.update { it.copy(draftWaypoints = emptyList(), missionTerrainProfile = emptyList(), activeMissionName = null) }
+    }
+
+    fun toggleTerrainFollowing() {
+        _uiState.update { state ->
+            val enabled = !state.settings.terrainFollowingEnabled
+            state.copy(settings = state.settings.copy(terrainFollowingEnabled = enabled))
+        }
+        recomputeTerrainProfile()
+        val label = if (_uiState.value.settings.terrainFollowingEnabled) {
+            "Terrain-Following ON (Constant AGL over hills)"
+        } else {
+            "Fixed Barometric Alt ON (Relative to Home MSL)"
+        }
+        showTransientBanner(label)
+    }
+
+    private fun recomputeTerrainProfile() {
+        val state = _uiState.value
+        val t = _telemetry.value
+        val profile = terrainEngine.computeMissionTerrainProfile(
+            homePosition = t.homePosition,
+            homeGroundMsl = t.homeGroundElevationMsl,
+            waypoints = state.draftWaypoints,
+            terrainFollowingEnabled = state.settings.terrainFollowingEnabled
+        )
+        _uiState.update { it.copy(missionTerrainProfile = profile) }
     }
 
     fun saveDraftMission(name: String) {
@@ -457,6 +507,20 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val finishAction = MissionFinishAction.fromId(missionWithWaypoints.mission.finishAction)
+
+        // Move home near the mission area if drone is currently disarmed far away (e.g. Butwal vs Dang vs Kathmandu)
+        val firstWp = loadedDrafts.firstOrNull()
+        if (firstWp != null && !_telemetry.value.flightState.isAirborne) {
+            val distToMission = GeodeticMath.distanceMeters(
+                _telemetry.value.homeLatitude, _telemetry.value.homeLongitude,
+                firstWp.latitude, firstWp.longitude
+            )
+            if (distToMission > 1500.0) {
+                val offsetHome = GeodeticMath.offsetByEnuMeters(firstWp.latitude, firstWp.longitude, -120.0, -80.0)
+                setHomeLocation(offsetHome.latitude, offsetHome.longitude, moveDroneIfDisarmed = true)
+            }
+        }
+
         _uiState.update { state ->
             state.copy(
                 draftWaypoints = loadedDrafts,
@@ -467,12 +531,12 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                 cameraMode = if (executeImmediately) CameraFollowMode.CHASE_3D else CameraFollowMode.TOP_DOWN
             )
         }
+        recomputeTerrainProfile()
+
         if (executeImmediately) {
             executeDraftMission()
-        } else if (loadedDrafts.isNotEmpty()) {
-            _uiState.update {
-                it.copy(focusCameraTarget = GeoPoint(loadedDrafts.first().latitude, loadedDrafts.first().longitude) to 15.8f)
-            }
+        } else if (firstWp != null) {
+            _uiState.update { it.copy(focusCameraTarget = GeoPoint(firstWp.latitude, firstWp.longitude) to 15.2f) }
             showTransientBanner("Loaded '${missionWithWaypoints.mission.name}' (${loadedDrafts.size} WPs)")
         }
     }
@@ -480,11 +544,11 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     fun executeDraftMission() {
         val waypoints = _uiState.value.draftWaypoints
         if (waypoints.isEmpty()) {
-            showTransientBanner("Tap the map in Plan mode to place waypoints first")
+            showTransientBanner("Place waypoints on the map first")
             return
         }
         if (_telemetry.value.batteryPercent <= 15f) {
-            showTransientBanner("Battery too low for Auto-Mission — swap battery first")
+            showTransientBanner("Battery too low — swap battery in Settings")
             return
         }
         if (!_telemetry.value.flightState.isAirborne) {
@@ -500,115 +564,22 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         _telemetry.value = physicsEngine.startMission(_telemetry.value, waypoints)
-        showTransientBanner("Auto-Mission Active · ${waypoints.size} Waypoints")
+        showTransientBanner("Auto-Mission Active · ${waypoints.size} WPs")
     }
 
     fun deleteSavedMission(missionId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.deleteMission(missionId)
-        }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteMission(missionId) }
     }
 
     fun deleteFlightLog(logId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.deleteFlightLog(logId)
-        }
-    }
-
-    // --- Offline Map Region Cache Manager ---
-
-    fun downloadCurrentViewportRegion(
-        regionName: String,
-        minZoom: Int,
-        maxZoom: Int,
-        style: OfflineTileStyle
-    ) {
-        if (!isOnline.value) {
-            showTransientBanner("Connect to internet to download new offline map tiles")
-            return
-        }
-        if (activeDownload.value != null) {
-            showTransientBanner("A region download is already in progress")
-            return
-        }
-        val bounds = _uiState.value.viewportBounds
-        val safeMinZoom = minZoom.coerceIn(11, 16)
-        val safeMaxZoom = maxZoom.coerceIn(safeMinZoom, 17)
-        val estimatedCount = SlippyMapMath.estimateTileCount(
-            bounds.minLat, bounds.maxLat, bounds.minLng, bounds.maxLng, safeMinZoom, safeMaxZoom
-        ).coerceAtMost(450)
-        val cleanName = regionName.trim().ifEmpty { "Sector ${System.currentTimeMillis() % 1000}" }
-
-        viewModelScope.launch {
-            val initialEntity = OfflineRegionEntity(
-                name = cleanName,
-                minLat = bounds.minLat,
-                maxLat = bounds.maxLat,
-                minLng = bounds.minLng,
-                maxLng = bounds.maxLng,
-                minZoom = safeMinZoom,
-                maxZoom = safeMaxZoom,
-                tileStyle = style.id,
-                tileCount = estimatedCount,
-                downloadedTiles = 0,
-                sizeBytes = 0L,
-                status = "DOWNLOADING"
-            )
-            val regionId = repository.insertOfflineRegion(initialEntity)
-            val savedEntity = initialEntity.copy(id = regionId)
-
-            tileManager.downloadRegion(
-                regionId = regionId,
-                regionName = cleanName,
-                minLat = bounds.minLat,
-                maxLat = bounds.maxLat,
-                minLng = bounds.minLng,
-                maxLng = bounds.maxLng,
-                minZoom = safeMinZoom,
-                maxZoom = safeMaxZoom,
-                style = style,
-                onProgress = { completed, total, bytes ->
-                    repository.updateOfflineRegion(
-                        savedEntity.copy(
-                            tileCount = total,
-                            downloadedTiles = completed,
-                            sizeBytes = bytes,
-                            status = "DOWNLOADING"
-                        )
-                    )
-                },
-                onFinished = { completed, total, bytes, status ->
-                    repository.updateOfflineRegion(
-                        savedEntity.copy(
-                            tileCount = total,
-                            downloadedTiles = completed,
-                            sizeBytes = bytes,
-                            status = status
-                        )
-                    )
-                    showTransientBanner("Offline region '$cleanName' cached ($completed tiles)")
-                }
-            )
-        }
-    }
-
-    fun cancelRegionDownload() {
-        tileManager.cancelActiveDownload()
-        showTransientBanner("Offline region download cancelled")
-    }
-
-    fun deleteOfflineRegion(region: OfflineRegionEntity) {
-        viewModelScope.launch {
-            tileManager.deleteRegionTiles(region)
-            repository.deleteOfflineRegion(region.id)
-            showTransientBanner("Deleted offline cache '${region.name}'")
-        }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteFlightLog(logId) }
     }
 
     // --- Settings & Sheet Controls ---
 
     fun updateSettings(transform: (FlightSettings) -> FlightSettings) {
         _uiState.update { it.copy(settings = transform(it.settings)) }
+        recomputeTerrainProfile()
     }
 
     fun openSheet(sheet: ActiveSheet) {
@@ -632,6 +603,6 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         connectivityMonitor.unregister()
-        tileManager.cancelActiveDownload()
+        packageManager.close()
     }
 }

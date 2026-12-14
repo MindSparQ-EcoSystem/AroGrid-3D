@@ -52,21 +52,24 @@ data class MissionWithWaypoints(
         get() = waypoints.sortedBy { it.orderIndex }
 }
 
-@Entity(tableName = "offline_map_regions")
-data class OfflineRegionEntity(
+@Entity(tableName = "offline_map_packages")
+data class OfflinePackageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
+    val format: String, // PMTILES, MBTILES, NEPAL_DEM_PACK
+    val filePath: String,
+    val attribution: String,
     val minLat: Double,
     val maxLat: Double,
     val minLng: Double,
     val maxLng: Double,
     val minZoom: Int,
     val maxZoom: Int,
-    val tileStyle: String,
-    val tileCount: Int,
-    val downloadedTiles: Int = 0,
     val sizeBytes: Long = 0L,
-    val status: String = "READY", // DOWNLOADING, READY, PARTIAL, FAILED
+    val tileCount: Int = 0,
+    val integritySha256: String = "",
+    val isBuiltIn: Boolean = false,
+    val status: String = "VERIFIED",
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val centerLat: Double get() = (minLat + maxLat) / 2.0

@@ -5,7 +5,6 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
-import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -40,18 +39,18 @@ interface DroneDao {
     @Query("DELETE FROM flight_missions WHERE id = :missionId")
     suspend fun deleteMissionById(missionId: Long)
 
-    // Offline Map Regions
-    @Query("SELECT * FROM offline_map_regions ORDER BY createdAt DESC")
-    fun observeOfflineRegions(): Flow<List<OfflineRegionEntity>>
+    // Offline Map Packages (PMTiles / MBTiles / Built-in Nepal DEM Packs)
+    @Query("SELECT * FROM offline_map_packages ORDER BY isBuiltIn DESC, createdAt DESC")
+    fun observeOfflinePackages(): Flow<List<OfflinePackageEntity>>
+
+    @Query("SELECT COUNT(*) FROM offline_map_packages")
+    suspend fun getOfflinePackageCount(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOfflineRegion(region: OfflineRegionEntity): Long
+    suspend fun insertOfflinePackage(pkg: OfflinePackageEntity): Long
 
-    @Update
-    suspend fun updateOfflineRegion(region: OfflineRegionEntity)
-
-    @Query("DELETE FROM offline_map_regions WHERE id = :regionId")
-    suspend fun deleteOfflineRegionById(regionId: Long)
+    @Query("DELETE FROM offline_map_packages WHERE id = :pkgId")
+    suspend fun deleteOfflinePackageById(pkgId: Long)
 
     // Flight Logs
     @Query("SELECT * FROM flight_logs ORDER BY startedAt DESC")

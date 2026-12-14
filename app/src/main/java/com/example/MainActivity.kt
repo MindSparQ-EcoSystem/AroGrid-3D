@@ -2,7 +2,9 @@ package com.example
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -11,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,16 +37,14 @@ import com.example.ui.hud.RightFlightActionRail
 import com.example.ui.hud.SafetyAndStatusBanners
 import com.example.ui.hud.TopTelemetryHudBar
 import com.example.ui.hud.WaypointPlanningBar
-import com.example.ui.map.HybridDroneMapViewport
+import com.example.ui.map.OpenSourceDroneMapViewport
 import com.example.ui.sheets.FlightSettingsSheet
 import com.example.ui.sheets.MissionsAndLogsSheet
-import com.example.ui.sheets.OfflineMapsSheet
+import com.example.ui.sheets.OfflinePackagesSheet
 import com.example.ui.sheets.WaypointEditorSheet
 import com.example.ui.theme.AeroGridTheme
 import com.example.viewmodel.ActiveSheet
 import com.example.viewmodel.FlightViewModel
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,36 +69,44 @@ fun AeroGridCockpitScreen(
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
-    val tileRevision by viewModel.tileRevision.collectAsStateWithLifecycle()
+    val demRevision by viewModel.demRevision.collectAsStateWithLifecycle()
     val savedMissions by viewModel.savedMissions.collectAsStateWithLifecycle()
-    val offlineRegions by viewModel.offlineRegions.collectAsStateWithLifecycle()
+    val offlinePackages by viewModel.offlinePackages.collectAsStateWithLifecycle()
     val flightLogs by viewModel.flightLogs.collectAsStateWithLifecycle()
-    val activeDownload by viewModel.activeDownload.collectAsStateWithLifecycle()
-    val totalCacheBytes by viewModel.totalCacheBytes.collectAsStateWithLifecycle()
+    val totalPackageBytes by viewModel.totalPackageBytes.collectAsStateWithLifecycle()
 
-    val fusedLocationClient = remember(context) {
-        LocationServices.getFusedLocationProviderClient(context)
+    // Zero-Permission Storage Access Framework picker for importing local .pmtiles / .mbtiles packages
+    val packageImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importOfflinePackageUri(uri)
+        }
     }
 
+    // Pure Android OS LocationManager (Zero Google Play Services Location dependency!)
     @SuppressLint("MissingPermission")
-    fun fetchCurrentGpsAndSetHome() {
-        fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
-            .addOnSuccessListener { loc ->
-                if (loc != null) {
-                    viewModel.setHomeLocation(loc.latitude, loc.longitude)
-                } else {
-                    fusedLocationClient.lastLocation.addOnSuccessListener { last ->
-                        if (last != null) {
-                            viewModel.setHomeLocation(last.latitude, last.longitude)
-                        } else {
-                            viewModel.showTransientBanner("GPS fix unavailable — using current Home Point")
-                        }
-                    }
-                }
+    fun fetchNativeAndroidGpsAndSetHome() {
+        try {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val providers = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            )
+            val bestLocation = providers
+                .filter { p -> runCatching { lm.isProviderEnabled(p) }.getOrDefault(false) }
+                .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
+                .maxByOrNull { it.time }
+
+            if (bestLocation != null) {
+                viewModel.setHomeLocation(bestLocation.latitude, bestLocation.longitude)
+            } else {
+                viewModel.showTransientBanner("No cached GPS fix yet — staying on current Nepal flight sector")
             }
-            .addOnFailureListener {
-                viewModel.showTransientBanner("Unable to read device GPS — using current Home Point")
-            }
+        } catch (_: Exception) {
+            viewModel.showTransientBanner("Native GPS unavailable — using current Nepal flight sector")
+        }
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -108,13 +115,13 @@ fun AeroGridCockpitScreen(
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
-            fetchCurrentGpsAndSetHome()
+            fetchNativeAndroidGpsAndSetHome()
         } else {
-            viewModel.showTransientBanner("Location denied — operating at default flight field")
+            viewModel.showTransientBanner("Location denied — operating on Nepal flight sector")
         }
     }
 
-    fun requestGpsHomePoint() {
+    fun requestNativeGpsHomePoint() {
         val fineGranted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
@@ -123,7 +130,7 @@ fun AeroGridCockpitScreen(
         ) == PackageManager.PERMISSION_GRANTED
 
         if (fineGranted || coarseGranted) {
-            fetchCurrentGpsAndSetHome()
+            fetchNativeAndroidGpsAndSetHome()
         } else {
             locationPermissionLauncher.launch(
                 arrayOf(
@@ -134,7 +141,6 @@ fun AeroGridCockpitScreen(
         }
     }
 
-    // Smooth back handling for sheets and mission planning mode
     BackHandler(enabled = uiState.activeSheet != ActiveSheet.NONE || uiState.isMissionPlanningMode) {
         when {
             uiState.activeSheet != ActiveSheet.NONE -> viewModel.dismissSheet()
@@ -146,21 +152,21 @@ fun AeroGridCockpitScreen(
         val isCompactWidth = maxWidth < 600.dp
         val joystickSize = if (isCompactWidth) 132.dp else 156.dp
 
-        // 1. Full-Bleed Hybrid 3D Map + Animated 3D Drone Viewport
-        HybridDroneMapViewport(
+        // 1. Full-Bleed Open-Source MapLibre 3D + Offline DEM/PMTiles/MBTiles Viewport
+        OpenSourceDroneMapViewport(
             telemetry = telemetry,
             uiState = uiState,
             isOnline = isOnline,
-            tileManager = viewModel.tileManager,
-            tileRevision = tileRevision,
+            packageManager = viewModel.packageManager,
+            terrainEngine = viewModel.terrainEngine,
+            demRevision = demRevision,
             onMapTap = { lat, lng -> viewModel.addWaypointOnMapTap(lat, lng) },
             onWaypointTap = { wpId -> viewModel.selectWaypointForEdit(wpId) },
-            onViewportBoundsChanged = { bounds -> viewModel.updateViewportBounds(bounds) },
             onConsumeFocusTarget = { viewModel.clearFocusCameraTarget() },
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Top Tactical Telemetry Bar + Compass Tape
+        // 2. Top Tactical Telemetry Bar (AGL, MSL, DEM, SPD, HOME) + Compass Tape
         TopTelemetryHudBar(
             telemetry = telemetry,
             uiState = uiState,
@@ -173,7 +179,7 @@ fun AeroGridCockpitScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         )
 
-        // 3. Left-Side Artificial Horizon Attitude Indicator
+        // 3. Left Artificial Horizon Attitude Indicator
         AttitudeIndicatorBadge(
             pitchDeg = telemetry.pitchDeg,
             rollDeg = telemetry.rollDeg,
@@ -183,7 +189,7 @@ fun AeroGridCockpitScreen(
                 .padding(start = 12.dp, top = 114.dp)
         )
 
-        // 4. Safety Alerts & Transient Status Pill
+        // 4. Safety Alerts (Terrain Clearance, Geofence, Auto-RTH) & Status Pill
         SafetyAndStatusBanners(
             telemetry = telemetry,
             statusMessage = uiState.statusBannerMessage,
@@ -200,23 +206,23 @@ fun AeroGridCockpitScreen(
             onTakeoffLand = { viewModel.onTakeoffOrLandClicked() },
             onRth = { viewModel.onRthClicked() },
             onCycleCamera = { viewModel.cycleCameraMode() },
-            onCycleMapLayer = { viewModel.cycleMapLayer() },
+            onCycleMapStyle = { viewModel.cycleMapStyle() },
             onTogglePlanMode = { viewModel.toggleMissionPlanningMode() },
             onOpenMissions = { viewModel.openSheet(ActiveSheet.MISSIONS_AND_LOGS) },
-            onOpenOfflineMaps = { viewModel.openSheet(ActiveSheet.OFFLINE_MAPS) },
+            onOpenOfflinePackages = { viewModel.openSheet(ActiveSheet.OFFLINE_PACKAGES) },
             onOpenSettings = { viewModel.openSheet(ActiveSheet.FLIGHT_SETTINGS) },
-            onRequestGpsHome = { requestGpsHomePoint() },
+            onRequestGpsHome = { requestNativeGpsHomePoint() },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 10.dp, bottom = if (isCompactWidth) 80.dp else 12.dp)
         )
 
-        // 6. Bottom Controls: Waypoint Mission Planner Bar OR Mode 2 Dual Virtual Joysticks
+        // 6. Bottom Controls: 3D Terrain Mission Planner Bar OR Mode 2 Dual Joysticks
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 12.dp)
+                .padding(bottom = 18.dp)
         ) {
             if (uiState.isMissionPlanningMode) {
                 val totalDist = remember(telemetry.homePosition, uiState.draftWaypoints) {
@@ -224,7 +230,12 @@ fun AeroGridCockpitScreen(
                 }
                 WaypointPlanningBar(
                     waypoints = uiState.draftWaypoints,
+                    terrainProfile = uiState.missionTerrainProfile,
+                    terrainFollowingEnabled = uiState.settings.terrainFollowingEnabled,
+                    minClearanceMeters = uiState.settings.minTerrainClearanceMeters,
+                    hasTerrainRisk = uiState.hasMissionTerrainRisk,
                     totalDistanceMeters = totalDist,
+                    onToggleTerrainFollow = { viewModel.toggleTerrainFollowing() },
                     onUndo = { viewModel.undoLastWaypoint() },
                     onClear = { viewModel.clearDraftWaypoints() },
                     onSaveMission = { viewModel.openSheet(ActiveSheet.MISSIONS_AND_LOGS) },
@@ -259,25 +270,21 @@ fun AeroGridCockpitScreen(
             )
         }
 
-        ActiveSheet.OFFLINE_MAPS -> {
-            OfflineMapsSheet(
-                viewportBounds = uiState.viewportBounds,
-                regions = offlineRegions,
-                activeDownload = activeDownload,
-                totalCacheBytes = totalCacheBytes,
-                isOnline = isOnline,
+        ActiveSheet.OFFLINE_PACKAGES -> {
+            OfflinePackagesSheet(
+                packages = offlinePackages,
+                activePackage = uiState.activeOfflinePackage,
+                nepalSectors = viewModel.terrainEngine.nepalSectors,
+                activeSectorId = uiState.activeNepalSectorId,
+                totalStorageBytes = totalPackageBytes,
                 forceOfflineMode = uiState.forceOfflineMode,
-                selectedStyle = uiState.offlineTileStyle,
                 onToggleForceOffline = { viewModel.toggleForceOfflineMode() },
-                onSelectStyle = { style -> viewModel.setOfflineTileStyle(style) },
-                onStartDownload = { name, minZ, maxZ, style ->
-                    viewModel.downloadCurrentViewportRegion(name, minZ, maxZ, style)
+                onImportPackageClick = {
+                    packageImportLauncher.launch(arrayOf("*/*"))
                 },
-                onCancelDownload = { viewModel.cancelRegionDownload() },
-                onJumpToRegion = { region ->
-                    viewModel.focusMapOn(region.centerLat, region.centerLng, region.maxZoom.toFloat().coerceAtMost(16.5f))
-                },
-                onDeleteRegion = { region -> viewModel.deleteOfflineRegion(region) },
+                onActivatePackage = { pkg -> viewModel.activateOfflinePackage(pkg) },
+                onDeletePackage = { pkg -> viewModel.deleteOfflinePackage(pkg) },
+                onSelectNepalSector = { sector -> viewModel.selectNepalSector(sector) },
                 onDismiss = { viewModel.dismissSheet() }
             )
         }
@@ -285,7 +292,6 @@ fun AeroGridCockpitScreen(
         ActiveSheet.FLIGHT_SETTINGS -> {
             FlightSettingsSheet(
                 settings = uiState.settings,
-                hasValidGoogleMapsKey = uiState.hasValidGoogleMapsKey,
                 onUpdateSettings = { transform -> viewModel.updateSettings(transform) },
                 onSwapBattery = { viewModel.swapBatteryToFull() },
                 onEmergencyStop = { viewModel.onEmergencyStopClicked() },

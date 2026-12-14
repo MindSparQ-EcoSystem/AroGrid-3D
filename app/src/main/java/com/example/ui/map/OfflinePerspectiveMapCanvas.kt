@@ -12,7 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -29,8 +28,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import com.example.data.OfflineTileManager
-import com.example.data.OfflineTileStyle
+import com.example.data.CopernicusTerrainEngine
+import com.example.data.OfflineMapPackageManager
+import com.example.data.OfflinePackageEntity
+import com.example.data.OfflinePackageFormat
 import com.example.data.SlippyMapMath
 import com.example.engine.CameraFollowMode
 import com.example.engine.DroneTelemetry
@@ -41,7 +42,6 @@ import com.example.ui.theme.AviationCyan
 import com.example.ui.theme.CautionAmber
 import com.example.ui.theme.CockpitObsidian
 import com.example.ui.theme.TelemetryEmerald
-import com.example.viewmodel.MapViewportBounds
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -52,49 +52,40 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Built-in 3D Perspective Offline Tile Map Renderer.
- * Renders cached Slippy Map tiles (and streams/caches open tiles when online without a Google Maps key)
- * on a tilted 3D ground plane with full pan/zoom/rotate gestures, tactical topo grid fallback,
- * geofence perimeter, flight trail, waypoints, and exact screen-coordinate sync with Drone3DOverlay.
+ * 100% Zero-Network Offline 3D Terrain & Local MBTiles Map Viewport.
+ * - Renders local SQLite .mbtiles raster tiles directly from device storage when an MBTiles package is active.
+ * - Renders real-time Copernicus/Nepal DEM hypsometric elevation contours & topographic terrain shading
+ *   offline (covering Butwal/Chure Hills, Dang Valley, Kathmandu, Pokhara) with 3D tilt, bearing,
+ *   geofence ring, flight breadcrumb trail, 3D altitude waypoint posts, and synchronized Drone3DOverlay.
  */
 @Composable
 fun OfflinePerspectiveMapCanvas(
     telemetry: DroneTelemetry,
     cameraMode: CameraFollowMode,
-    tileStyle: OfflineTileStyle,
-    allowNetworkTileFetch: Boolean,
-    tileManager: OfflineTileManager,
-    tileRevision: Long,
+    activeOfflinePackage: OfflinePackageEntity?,
+    packageManager: OfflineMapPackageManager,
+    terrainEngine: CopernicusTerrainEngine,
+    demRevision: Long,
     flightTrail: List<GeoPoint>,
     waypoints: List<WaypointDraft>,
     geofenceRadiusMeters: Float,
+    terrainExaggeration: Float,
     isPlanningMode: Boolean,
     focusCameraTarget: Pair<GeoPoint, Float>?,
     onConsumeFocusTarget: () -> Unit,
     onMapTap: (Double, Double) -> Unit,
     onWaypointTap: (Int) -> Unit,
-    onViewportBoundsChanged: (MapViewportBounds) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
-
     var camLat by remember { mutableStateOf(telemetry.latitude) }
     var camLng by remember { mutableStateOf(telemetry.longitude) }
-    var camZoom by remember { mutableFloatStateOf(16.2f) }
+    var camZoom by remember { mutableFloatStateOf(15.6f) }
     var camBearing by remember { mutableFloatStateOf(0f) }
     var camTilt by remember { mutableFloatStateOf(cameraMode.defaultTilt) }
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
 
-    // Smooth camera follow behavior
-    LaunchedEffect(
-        telemetry.latitude,
-        telemetry.longitude,
-        telemetry.yawDeg,
-        cameraMode
-    ) {
-        val targetTilt = cameraMode.defaultTilt
-        camTilt += (targetTilt - camTilt) * 0.14f
-
+    LaunchedEffect(telemetry.latitude, telemetry.longitude, telemetry.yawDeg, cameraMode) {
+        camTilt += (cameraMode.defaultTilt - camTilt) * 0.14f
         when (cameraMode) {
             CameraFollowMode.CHASE_3D -> {
                 camLat += (telemetry.latitude - camLat) * 0.22
@@ -102,9 +93,7 @@ fun OfflinePerspectiveMapCanvas(
                 val deltaYaw = GeodeticMath.shortestAngleDeltaDeg(camBearing, telemetry.yawDeg)
                 camBearing = GeodeticMath.normalizeHeading(camBearing + deltaYaw * 0.14f)
             }
-            CameraFollowMode.ORBIT_3D -> {
-                // Keep user's chosen bearing & pan offset unless explicitly refocused
-            }
+            CameraFollowMode.ORBIT_3D -> Unit
             CameraFollowMode.TOP_DOWN -> {
                 val deltaNorth = GeodeticMath.shortestAngleDeltaDeg(camBearing, 0f)
                 camBearing = GeodeticMath.normalizeHeading(camBearing + deltaNorth * 0.18f)
@@ -112,35 +101,12 @@ fun OfflinePerspectiveMapCanvas(
         }
     }
 
-    // One-shot focus jump (e.g., jumping to downloaded offline region or GPS Home)
     LaunchedEffect(focusCameraTarget) {
         if (focusCameraTarget != null) {
             camLat = focusCameraTarget.first.latitude
             camLng = focusCameraTarget.first.longitude
             camZoom = focusCameraTarget.second.coerceIn(11f, 18.5f)
             onConsumeFocusTarget()
-        }
-    }
-
-    // Report approximate viewport bounds whenever camera moves significantly
-    LaunchedEffect(camLat, camLng, camZoom, canvasSize) {
-        if (canvasSize.width > 10 && canvasSize.height > 10) {
-            val (centerWx, centerWy) = SlippyMapMath.latLngToWorldPixel(camLat, camLng, camZoom.toDouble())
-            val halfW = canvasSize.width * 0.55
-            val halfH = canvasSize.height * 0.55
-            val (maxLat, minLng) = SlippyMapMath.worldPixelToLatLng(centerWx - halfW, centerWy - halfH, camZoom.toDouble())
-            val (minLat, maxLng) = SlippyMapMath.worldPixelToLatLng(centerWx + halfW, centerWy + halfH, camZoom.toDouble())
-            onViewportBoundsChanged(
-                MapViewportBounds(
-                    centerLat = camLat,
-                    centerLng = camLng,
-                    minLat = minLat,
-                    maxLat = maxLat,
-                    minLng = minLng,
-                    maxLng = maxLng,
-                    zoom = camZoom
-                )
-            )
         }
     }
 
@@ -153,21 +119,16 @@ fun OfflinePerspectiveMapCanvas(
         val (wx, wy) = SlippyMapMath.latLngToWorldPixel(lat, lng, camZoom.toDouble())
         val dx = (wx - cwx).toFloat()
         val dy = (wy - cwy).toFloat()
-        // Rotate by -bearing
         val rx = (dx * cos(bearingRad) + dy * sin(bearingRad)).toFloat()
         val ry = (-dx * sin(bearingRad) + dy * cos(bearingRad)).toFloat()
-        // Foreshorten Y by cos(tilt) + mild perspective depth factor
         val persp = (1f / (1f - (ry / (height * 2.2f)) * sin(Math.toRadians(camTilt.toDouble())).toFloat()))
             .coerceIn(0.45f, 2.2f)
-        val sx = width / 2f + rx * persp
-        val sy = height * pivotYFraction + ry * tiltCos * persp
-        return Offset(sx, sy)
+        return Offset(width / 2f + rx * persp, height * pivotYFraction + ry * tiltCos * persp)
     }
 
     fun unprojectScreenToGeo(tap: Offset, width: Float, height: Float): GeoPoint {
         val sx = tap.x - width / 2f
         val sy = (tap.y - height * pivotYFraction) / tiltCos
-        // Rotate by +bearing
         val dx = sx * cos(bearingRad) - sy * sin(bearingRad)
         val dy = sx * sin(bearingRad) + sy * cos(bearingRad)
         val (cwx, cwy) = SlippyMapMath.latLngToWorldPixel(camLat, camLng, camZoom.toDouble())
@@ -186,6 +147,9 @@ fun OfflinePerspectiveMapCanvas(
         } else null
     }
 
+    val isMbTilesActive = activeOfflinePackage != null &&
+        activeOfflinePackage.format == OfflinePackageFormat.MBTILES.id
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -193,7 +157,6 @@ fun OfflinePerspectiveMapCanvas(
             .onSizeChanged { canvasSize = it }
             .pointerInput(isPlanningMode, waypoints, camLat, camLng, camZoom, camBearing, camTilt) {
                 detectTapGestures { tapOffset ->
-                    // Check if user tapped an existing waypoint pin first
                     val hitWp = waypoints.firstOrNull { wp ->
                         val pt = projectGeoToScreen(wp.latitude, wp.longitude, size.width.toFloat(), size.height.toFloat())
                         hypot(pt.x - tapOffset.x, pt.y - tapOffset.y) < 42f * density
@@ -209,7 +172,7 @@ fun OfflinePerspectiveMapCanvas(
             .pointerInput(cameraMode) {
                 detectTransformGestures { _, pan, zoom, rotation ->
                     if (zoom != 1f) {
-                        camZoom = (camZoom + (zoom - 1f) * 2.2f).coerceIn(11f, 18.8f)
+                        camZoom = (camZoom + (zoom - 1f) * 2.2f).coerceIn(11f, 18.5f)
                     }
                     if (cameraMode != CameraFollowMode.CHASE_3D) {
                         if (rotation != 0f && cameraMode == CameraFollowMode.ORBIT_3D) {
@@ -230,65 +193,40 @@ fun OfflinePerspectiveMapCanvas(
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Reference tileRevision so Compose redraws smoothly as tiles finish loading/caching
             @Suppress("UNUSED_VARIABLE")
-            val rev = tileRevision
-
+            val rev = demRevision
             val w = size.width
             val h = size.height
 
-            // 1. Atmospheric Horizon Sky Band when Tilted in 3D Mode
+            // 1. Deep Atmospheric Horizon Sky
             if (camTilt > 12f) {
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF060B14), Color(0xFF0E1A2B), CockpitObsidian),
+                        colors = listOf(Color(0xFF050A12), Color(0xFF0E1B2E), CockpitObsidian),
                         startY = 0f,
                         endY = h * 0.36f
                     )
                 )
             }
 
-            // 2. Render Slippy Map Tiles (Local Cache + Optional Online Stream Cache)
-            val tileZ = camZoom.roundToInt().coerceIn(11, 17)
-            val zoomScaleRatio = 2.0.pow((camZoom - tileZ).toDouble()).toFloat()
-            val centerTile = SlippyMapMath.latLngToTile(camLat, camLng, tileZ)
-            val nTiles = 1 shl tileZ
-            val tileRadius = if (camTilt > 20f) 4 else 3
+            // 2. Local MBTiles Raster Tile Layer (if user imported & activated an .mbtiles archive)
+            var drewMbTiles = false
+            if (isMbTilesActive && activeOfflinePackage != null) {
+                val tileZ = camZoom.roundToInt().coerceIn(activeOfflinePackage.minZoom, activeOfflinePackage.maxZoom)
+                val zoomScaleRatio = 2.0.pow((camZoom - tileZ).toDouble()).toFloat()
+                val (_, centerX, centerY) = SlippyMapMath.latLngToTile(camLat, camLng, tileZ)
+                val nTiles = 1 shl tileZ
+                val tileRadius = 3
+                val (centerWx, centerWy) = SlippyMapMath.latLngToWorldPixel(camLat, camLng, camZoom.toDouble())
 
-            var anyTileDrawn = false
-            val (centerWx, centerWy) = SlippyMapMath.latLngToWorldPixel(camLat, camLng, camZoom.toDouble())
-
-            for (tx in (centerTile.x - tileRadius)..(centerTile.x + tileRadius)) {
-                for (ty in (centerTile.y - tileRadius)..(centerTile.y + tileRadius)) {
-                    if (ty < 0 || ty >= nTiles) continue
-                    val wrappedX = ((tx % nTiles) + nTiles) % nTiles
-                    val bmp = tileManager.getTileBitmap(
-                        style = tileStyle,
-                        z = tileZ,
-                        x = wrappedX,
-                        y = ty,
-                        allowNetworkFetch = allowNetworkTileFetch,
-                        scope = scope
-                    )
-                    if (bmp != null) {
-                        anyTileDrawn = true
-                        // Project tile center and draw transformed on tilted plane
-                        val tileWorldSize = 256.0 * zoomScaleRatio
-                        val tileCenterWx = (tx + 0.5) * tileWorldSize
-                        val tileCenterWy = (ty + 0.5) * tileWorldSize
-                        val dx = (tileCenterWx - centerWx).toFloat()
-                        val dy = (tileCenterWy - centerWy).toFloat()
-                        val rx = (dx * cos(bearingRad) + dy * sin(bearingRad)).toFloat()
-                        val ry = (-dx * sin(bearingRad) + dy * cos(bearingRad)).toFloat()
-
-                        val screenCx = w / 2f + rx
-                        val screenCy = h * pivotYFraction + ry * tiltCos
-                        val drawW = (tileWorldSize.toFloat() * 1.015f)
-                        val drawH = (tileWorldSize.toFloat() * tiltCos * 1.015f)
-
-                        if (screenCx + drawW > -120f && screenCx - drawW < w + 120f &&
-                            screenCy + drawH > -120f && screenCy - drawH < h + 120f
-                        ) {
+                for (tx in (centerX - tileRadius)..(centerX + tileRadius)) {
+                    for (ty in (centerY - tileRadius)..(centerY + tileRadius)) {
+                        if (ty < 0 || ty >= nTiles) continue
+                        val wrappedX = ((tx % nTiles) + nTiles) % nTiles
+                        val bmp = packageManager.getMbTilesRasterBitmap(activeOfflinePackage.filePath, tileZ, wrappedX, ty)
+                        if (bmp != null) {
+                            drewMbTiles = true
+                            val tileWorldSize = 256.0 * zoomScaleRatio
                             drawContext.canvas.save()
                             drawContext.canvas.translate(w / 2f, h * pivotYFraction)
                             drawContext.canvas.scale(1f, tiltCos)
@@ -299,7 +237,7 @@ fun OfflinePerspectiveMapCanvas(
                                 image = bmp.asImageBitmap(),
                                 dstOffset = IntOffset(floor(left).toInt(), floor(top).toInt()),
                                 dstSize = IntSize(ceil(tileWorldSize).toInt() + 1, ceil(tileWorldSize).toInt() + 1),
-                                alpha = 0.92f
+                                alpha = 0.94f
                             )
                             drawContext.canvas.restore()
                         }
@@ -307,16 +245,27 @@ fun OfflinePerspectiveMapCanvas(
                 }
             }
 
-            // 3. Tactical Topographic Grid Overlay (prominent when uncached offline, subtle HUD grid over tiles)
-            drawTacticalGroundGrid(
+            // 3. Offline 3D DEM Terrain Wireframe & Elevation Shading (Copernicus/Nepal Local DEM)
+            if (!drewMbTiles) {
+                drawOffline3DTerrainMesh(
+                    centerLat = camLat,
+                    centerLng = camLng,
+                    camTiltDeg = camTilt,
+                    exaggeration = terrainExaggeration,
+                    terrainEngine = terrainEngine,
+                    project = { lat, lng -> projectGeoToScreen(lat, lng, w, h) }
+                )
+            }
+
+            // 4. Tactical Geofence & Range Rings
+            drawTacticalGeofenceRings(
                 homeLat = telemetry.homeLatitude,
                 homeLng = telemetry.homeLongitude,
                 geofenceRadiusMeters = geofenceRadiusMeters,
-                gridAlpha = if (anyTileDrawn) 0.16f else 0.45f,
                 project = { lat, lng -> projectGeoToScreen(lat, lng, w, h) }
             )
 
-            // 4. Flight Breadcrumb Trail
+            // 5. Flight Trail
             if (flightTrail.size >= 2) {
                 val trailPath = Path()
                 flightTrail.forEachIndexed { idx, pt ->
@@ -325,16 +274,16 @@ fun OfflinePerspectiveMapCanvas(
                 }
                 drawPath(
                     path = trailPath,
-                    color = AviationCyan.copy(alpha = 0.72f),
-                    style = Stroke(width = 2.5f * density, cap = StrokeCap.Round)
+                    color = AviationCyan.copy(alpha = 0.80f),
+                    style = Stroke(width = 2.6f * density, cap = StrokeCap.Round)
                 )
             }
 
-            // 5. Home Pad Marker
+            // 6. Home Pad
             val homeScreen = projectGeoToScreen(telemetry.homeLatitude, telemetry.homeLongitude, w, h)
             drawHomePad(homeScreen)
 
-            // 6. Planned Waypoint Mission Route + 3D Altitude Posts + Numbered Waypoint Pins
+            // 7. Waypoint Mission Route + 3D Altitude Posts
             if (waypoints.isNotEmpty()) {
                 val routePath = Path()
                 routePath.moveTo(homeScreen.x, homeScreen.y)
@@ -344,7 +293,7 @@ fun OfflinePerspectiveMapCanvas(
                 }
                 drawPath(
                     path = routePath,
-                    color = CautionAmber.copy(alpha = 0.85f),
+                    color = CautionAmber.copy(alpha = 0.88f),
                     style = Stroke(
                         width = 2.8f * density,
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f * density, 8f * density))
@@ -367,43 +316,25 @@ fun OfflinePerspectiveMapCanvas(
 
                     if (postLift > 2f) {
                         drawLine(
-                            color = (if (isCurrent) TelemetryEmerald else CautionAmber).copy(alpha = 0.75f),
+                            color = (if (isCurrent) TelemetryEmerald else CautionAmber).copy(alpha = 0.78f),
                             start = groundPt,
                             end = topPt,
                             strokeWidth = 1.8f * density
                         )
-                        drawCircle(
-                            color = CautionAmber.copy(alpha = 0.5f),
-                            radius = 3.5f * density,
-                            center = groundPt
-                        )
+                        drawCircle(color = CautionAmber.copy(alpha = 0.55f), radius = 3.5f * density, center = groundPt)
                     }
 
                     val pinColor = if (isCurrent) TelemetryEmerald else CautionAmber
-                    drawCircle(
-                        color = pinColor.copy(alpha = 0.25f),
-                        radius = 18f * density,
-                        center = topPt
-                    )
-                    drawCircle(
-                        color = pinColor,
-                        radius = 11f * density,
-                        center = topPt
-                    )
-                    drawContext.canvas.nativeCanvas.drawText(
-                        "${idx + 1}",
-                        topPt.x,
-                        topPt.y + 4f * density,
-                        wpPaint
-                    )
+                    drawCircle(color = pinColor.copy(alpha = 0.24f), radius = 18f * density, center = topPt)
+                    drawCircle(color = pinColor, radius = 11f * density, center = topPt)
+                    drawContext.canvas.nativeCanvas.drawText("${idx + 1}", topPt.x, topPt.y + 4f * density, wpPaint)
                 }
             }
 
-            // 7. Horizon Atmospheric Haze for 3D Depth Perception
             if (camTilt > 15f) {
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(CockpitObsidian, CockpitObsidian.copy(alpha = 0.45f), Color.Transparent),
+                        colors = listOf(CockpitObsidian, CockpitObsidian.copy(alpha = 0.42f), Color.Transparent),
                         startY = 0f,
                         endY = h * 0.22f
                     )
@@ -422,45 +353,77 @@ fun OfflinePerspectiveMapCanvas(
     }
 }
 
-private fun DrawScope.drawTacticalGroundGrid(
+/**
+ * Renders a genuine 3D Elevation Wireframe + Hypsometric Relief Mesh sampled directly from
+ * CopernicusTerrainEngine around the camera center — making hills (Butwal Chure, Dang, Kathmandu)
+ * visually rise in 3D perspective even 100% offline!
+ */
+private fun DrawScope.drawOffline3DTerrainMesh(
+    centerLat: Double,
+    centerLng: Double,
+    camTiltDeg: Float,
+    exaggeration: Float,
+    terrainEngine: CopernicusTerrainEngine,
+    project: (Double, Double) -> Offset
+) {
+    val gridHalfCells = 8
+    val cellStepMeters = 140.0
+    val baseElev = terrainEngine.sampleGroundElevationMsl(centerLat, centerLng)
+    val liftFactor = (sin(Math.toRadians(camTiltDeg.toDouble())).toFloat() * 0.14f * exaggeration * density)
+
+    val gridCols = gridHalfCells * 2 + 1
+    val projectedPts = Array(gridCols) { Array(gridCols) { Offset.Zero } }
+    val elevations = Array(gridCols) { FloatArray(gridCols) }
+
+    for (r in 0 until gridCols) {
+        val northM = (r - gridHalfCells) * cellStepMeters
+        for (c in 0 until gridCols) {
+            val eastM = (c - gridHalfCells) * cellStepMeters
+            val geo = GeodeticMath.offsetByEnuMeters(centerLat, centerLng, northM, eastM)
+            val elev = terrainEngine.sampleGroundElevationMsl(geo.latitude, geo.longitude)
+            elevations[r][c] = elev
+            val flat = project(geo.latitude, geo.longitude)
+            val relLift = ((elev - baseElev) * liftFactor).coerceIn(-48f * density, 120f * density)
+            projectedPts[r][c] = Offset(flat.x, flat.y - relLift)
+        }
+    }
+
+    // Draw hypsometric elevation-tinted mesh lines (Emerald lowlands -> Amber mid-hills -> Cyan high ridges)
+    for (r in 0 until gridCols) {
+        for (c in 0 until gridCols) {
+            val elevDelta = elevations[r][c] - baseElev
+            val meshColor = when {
+                elevDelta > 120f -> AviationCyan.copy(alpha = 0.42f)
+                elevDelta > 35f -> CautionAmber.copy(alpha = 0.34f)
+                else -> TelemetryEmerald.copy(alpha = 0.24f)
+            }
+            if (c + 1 < gridCols) {
+                drawLine(
+                    color = meshColor,
+                    start = projectedPts[r][c],
+                    end = projectedPts[r][c + 1],
+                    strokeWidth = 1.1f * density
+                )
+            }
+            if (r + 1 < gridCols) {
+                drawLine(
+                    color = meshColor,
+                    start = projectedPts[r][c],
+                    end = projectedPts[r + 1][c],
+                    strokeWidth = 1.1f * density
+                )
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawTacticalGeofenceRings(
     homeLat: Double,
     homeLng: Double,
     geofenceRadiusMeters: Float,
-    gridAlpha: Float,
     project: (Double, Double) -> Offset
 ) {
-    val gridExtentMeters = 1000.0
-    val stepMeters = 100.0
-    val steps = (gridExtentMeters / stepMeters).toInt()
-
-    // North-South & East-West tactical 100m grid lines around Home Point
-    for (i in -steps..steps) {
-        val offset = i * stepMeters
-        val isMajor = i % 5 == 0
-        val lineColor = AviationCyan.copy(alpha = if (isMajor) gridAlpha * 1.15f else gridAlpha * 0.55f)
-        val strokeW = if (isMajor) 1.3f * density else 0.7f * density
-
-        val nStart = GeodeticMath.offsetByEnuMeters(homeLat, homeLng, -gridExtentMeters, offset)
-        val nEnd = GeodeticMath.offsetByEnuMeters(homeLat, homeLng, gridExtentMeters, offset)
-        drawLine(
-            color = lineColor,
-            start = project(nStart.latitude, nStart.longitude),
-            end = project(nEnd.latitude, nEnd.longitude),
-            strokeWidth = strokeW
-        )
-
-        val eStart = GeodeticMath.offsetByEnuMeters(homeLat, homeLng, offset, -gridExtentMeters)
-        val eEnd = GeodeticMath.offsetByEnuMeters(homeLat, homeLng, offset, gridExtentMeters)
-        drawLine(
-            color = lineColor,
-            start = project(eStart.latitude, eStart.longitude),
-            end = project(eEnd.latitude, eEnd.longitude),
-            strokeWidth = strokeW
-        )
-    }
-
-    // Concentric Range Rings (100m, 300m, Geofence)
-    val rings = listOf(100.0, 300.0, geofenceRadiusMeters.toDouble())
+    val rings = listOf(150.0, 400.0, geofenceRadiusMeters.toDouble())
     rings.forEachIndexed { idx, radius ->
         val isGeofence = idx == rings.lastIndex
         val path = Path()
@@ -478,7 +441,7 @@ private fun DrawScope.drawTacticalGroundGrid(
         path.close()
         drawPath(
             path = path,
-            color = if (isGeofence) CautionAmber.copy(alpha = 0.52f) else AviationCyan.copy(alpha = gridAlpha * 0.8f),
+            color = if (isGeofence) CautionAmber.copy(alpha = 0.58f) else AviationCyan.copy(alpha = 0.22f),
             style = Stroke(
                 width = if (isGeofence) 2f * density else 1f * density,
                 pathEffect = if (isGeofence) PathEffect.dashPathEffect(floatArrayOf(10f * density, 8f * density)) else null
@@ -488,17 +451,8 @@ private fun DrawScope.drawTacticalGroundGrid(
 }
 
 private fun DrawScope.drawHomePad(center: Offset) {
-    drawCircle(
-        color = TelemetryEmerald.copy(alpha = 0.22f),
-        radius = 18f * density,
-        center = center
-    )
-    drawCircle(
-        color = TelemetryEmerald,
-        radius = 10f * density,
-        center = center,
-        style = Stroke(width = 2f * density)
-    )
+    drawCircle(color = TelemetryEmerald.copy(alpha = 0.22f), radius = 18f * density, center = center)
+    drawCircle(color = TelemetryEmerald, radius = 10f * density, center = center, style = Stroke(width = 2f * density))
     val hPaint = android.graphics.Paint().apply {
         color = android.graphics.Color.parseColor("#00E676")
         textSize = 11f * density

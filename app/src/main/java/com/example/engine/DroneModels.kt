@@ -1,6 +1,5 @@
 package com.example.engine
 
-import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -19,17 +18,41 @@ enum class FlightState(val label: String, val isAirborne: Boolean) {
 }
 
 enum class CameraFollowMode(val label: String, val defaultTilt: Float) {
-    CHASE_3D("Chase 3D", 58f),
-    ORBIT_3D("Orbit 3D", 52f),
+    CHASE_3D("Chase 3D", 56f),
+    ORBIT_3D("Orbit 3D", 50f),
     TOP_DOWN("Top-Down", 0f)
 }
 
-enum class MapLayerMode(val label: String) {
-    HYBRID("Hybrid 3D"),
-    SATELLITE("Satellite"),
-    TERRAIN("Terrain"),
-    TACTICAL_DARK("Tactical Dark"),
-    OFFLINE_CACHE("Offline Tiles")
+enum class MapStyleMode(
+    val label: String,
+    val styleUrl: String?,
+    val enableDemHillshade: Boolean
+) {
+    MAPLIBRE_TERRAIN_DEM(
+        label = "DEM Terrain",
+        styleUrl = "https://tiles.openfreemap.org/styles/dark",
+        enableDemHillshade = true
+    ),
+    MAPLIBRE_DARK(
+        label = "OSM Dark",
+        styleUrl = "https://tiles.openfreemap.org/styles/dark",
+        enableDemHillshade = false
+    ),
+    MAPLIBRE_LIBERTY(
+        label = "OSM Liberty",
+        styleUrl = "https://tiles.openfreemap.org/styles/liberty",
+        enableDemHillshade = true
+    ),
+    MAPLIBRE_BRIGHT(
+        label = "OSM Bright",
+        styleUrl = "https://tiles.openfreemap.org/styles/bright",
+        enableDemHillshade = false
+    ),
+    OFFLINE_PACKAGE(
+        label = "Offline Local",
+        styleUrl = null,
+        enableDemHillshade = false
+    )
 }
 
 enum class MissionFinishAction(val id: String, val label: String) {
@@ -65,7 +88,7 @@ data class WaypointDraft(
     val id: Int,
     val latitude: Double,
     val longitude: Double,
-    val altitudeMeters: Float = 38f,
+    val altitudeMeters: Float = 40f, // Target AGL altitude
     val speedMs: Float = 11f,
     val hoverSeconds: Int = 2
 )
@@ -74,24 +97,30 @@ data class FlightSettings(
     val maxAltitudeMeters: Float = 120f,
     val maxHorizontalSpeedMs: Float = 15f,
     val maxVerticalSpeedMs: Float = 5.5f,
-    val geofenceRadiusMeters: Float = 800f,
-    val rthAltitudeMeters: Float = 42f,
+    val geofenceRadiusMeters: Float = 900f,
+    val rthAltitudeMeters: Float = 45f,
     val windSpeedMs: Float = 1.8f,
     val windDirectionDeg: Float = 245f,
+    val terrainFollowingEnabled: Boolean = true,
+    val terrainExaggeration: Float = 1.6f,
+    val minTerrainClearanceMeters: Float = 15f,
     val missionFinishAction: MissionFinishAction = MissionFinishAction.RTH
 )
 
 data class DroneTelemetry(
     val latitude: Double = DEFAULT_HOME_LAT,
     val longitude: Double = DEFAULT_HOME_LNG,
-    val altitudeMeters: Float = 0f,
+    val altitudeMeters: Float = 0f,          // AGL (Above Ground Level)
+    val groundElevationMsl: Float = 152f,    // Copernicus/Local DEM Ground Elevation MSL
+    val altitudeMsl: Float = 152f,           // True MSL = groundElevationMsl + altitudeMeters
     val homeLatitude: Double = DEFAULT_HOME_LAT,
     val homeLongitude: Double = DEFAULT_HOME_LNG,
+    val homeGroundElevationMsl: Float = 152f,
     val yawDeg: Float = 0f,
     val pitchDeg: Float = 0f,
     val rollDeg: Float = 0f,
     val rotorPhaseRad: Float = 0f,
-    val rotorRpmFactor: Float = 0f, // 0 = stopped, 0.35 = idle armed, 1.0 = full flight
+    val rotorRpmFactor: Float = 0f,
     val velocityNorth: Float = 0f,
     val velocityEast: Float = 0f,
     val velocityUp: Float = 0f,
@@ -104,6 +133,7 @@ data class DroneTelemetry(
     val activeWaypointIndex: Int = -1,
     val activeWaypointHoverRemaining: Float = 0f,
     val geofenceWarning: Boolean = false,
+    val terrainClearanceWarning: Boolean = false,
     val lowBatteryRthTriggered: Boolean = false,
     val flightDurationSeconds: Float = 0f,
     val sessionMaxAltitudeMeters: Float = 0f,
@@ -114,9 +144,9 @@ data class DroneTelemetry(
     val homePosition: GeoPoint get() = GeoPoint(homeLatitude, homeLongitude)
 
     companion object {
-        // Default Home: Kathmandu Valley (Durbar Marg / Ratna Park aerial zone)
-        const val DEFAULT_HOME_LAT = 27.7172
-        const val DEFAULT_HOME_LNG = 85.3240
+        // Default Nepal Sector: Butwal & Chure Foothills (easy to switch to Dang, Kathmandu, Pokhara!)
+        const val DEFAULT_HOME_LAT = 27.7006
+        const val DEFAULT_HOME_LNG = 83.4483
     }
 }
 

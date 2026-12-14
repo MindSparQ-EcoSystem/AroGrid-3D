@@ -26,9 +26,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -37,7 +39,6 @@ import com.example.engine.FlightSettings
 import com.example.engine.MissionFinishAction
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.AviationCyan
-import com.example.ui.theme.CautionAmber
 import com.example.ui.theme.CockpitObsidian
 import com.example.ui.theme.HudBorderSubtle
 import com.example.ui.theme.HudSurfaceDark
@@ -51,7 +52,6 @@ import kotlin.math.roundToInt
 @Composable
 fun FlightSettingsSheet(
     settings: FlightSettings,
-    hasValidGoogleMapsKey: Boolean,
     onUpdateSettings: ((FlightSettings) -> FlightSettings) -> Unit,
     onSwapBattery: () -> Unit,
     onEmergencyStop: () -> Unit,
@@ -73,37 +73,84 @@ fun FlightSettingsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Flight Physics & Safety Limits",
+                text = "3D Terrain & Flight Safety",
                 style = MaterialTheme.typography.headlineSmall,
                 color = TextPrimaryLight
             )
 
-            // Google Maps API Key Status Info
+            // 100% Open-Source / NPR 0 Stack Status Card
             Surface(
                 color = HudSurfaceElevated,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, if (hasValidGoogleMapsKey) TelemetryEmerald else CautionAmber),
+                border = BorderStroke(1.dp, TelemetryEmerald),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = if (hasValidGoogleMapsKey) "Google Maps 3D Engine Active" else "3D Offline Tile Engine Active",
+                        text = "100% Open-Source FOSS Stack (NPR 0)",
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (hasValidGoogleMapsKey) TelemetryEmerald else CautionAmber
+                        color = TelemetryEmerald
                     )
                     Text(
-                        text = if (hasValidGoogleMapsKey) {
-                            "Live Google Maps Satellite/Hybrid/3D Buildings enabled. Cached local tiles automatically activate in Offline Mode."
-                        } else {
-                            "Running built-in 3D Perspective Tile Engine + local cache. To enable Google Maps Satellite/Hybrid 3D Buildings, add MAPS_API_KEY in AI Studio Secrets."
-                        },
+                        text = "MapLibre Native OpenGL · OpenFreeMap (OSM) · Copernicus DEM · Local PMTiles/MBTiles · Native Android GPS. Zero Google Billing or paid API keys.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondaryMuted
                     )
                 }
             }
 
-            // Max Altitude Ceiling
+            // Terrain-Following Autopilot Toggle
+            Surface(
+                color = HudSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, HudBorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "DEM Terrain-Following Altitude",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimaryLight
+                        )
+                        Text(
+                            text = "Maintains constant AGL clearance over hills & valleys",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondaryMuted
+                        )
+                    }
+                    Switch(
+                        checked = settings.terrainFollowingEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(terrainFollowingEnabled = enabled) }
+                        },
+                        modifier = Modifier.testTag("settings_terrain_follow_switch")
+                    )
+                }
+            }
+
+            SettingSliderRow(
+                label = "3D Terrain Relief Exaggeration",
+                valueText = "${"%.1f".format(settings.terrainExaggeration)}x",
+                value = settings.terrainExaggeration,
+                range = 1.0f..3.0f,
+                onChange = { v -> onUpdateSettings { it.copy(terrainExaggeration = v) } }
+            )
+
+            SettingSliderRow(
+                label = "Min Terrain Clearance Warning",
+                valueText = "${settings.minTerrainClearanceMeters.roundToInt()} m AGL",
+                value = settings.minTerrainClearanceMeters,
+                range = 8f..40f,
+                onChange = { v -> onUpdateSettings { it.copy(minTerrainClearanceMeters = v) } }
+            )
+
             SettingSliderRow(
                 label = "Max Altitude Ceiling (AGL)",
                 valueText = "${settings.maxAltitudeMeters.roundToInt()} m",
@@ -112,7 +159,6 @@ fun FlightSettingsSheet(
                 onChange = { v -> onUpdateSettings { it.copy(maxAltitudeMeters = v) } }
             )
 
-            // Max Horizontal Cruise Speed
             SettingSliderRow(
                 label = "Max Horizontal Speed",
                 valueText = "${"%.1f".format(settings.maxHorizontalSpeedMs)} m/s",
@@ -121,7 +167,6 @@ fun FlightSettingsSheet(
                 onChange = { v -> onUpdateSettings { it.copy(maxHorizontalSpeedMs = v) } }
             )
 
-            // Geofence Radius
             SettingSliderRow(
                 label = "Geofence Safety Radius",
                 valueText = "${settings.geofenceRadiusMeters.roundToInt()} m",
@@ -130,16 +175,14 @@ fun FlightSettingsSheet(
                 onChange = { v -> onUpdateSettings { it.copy(geofenceRadiusMeters = v) } }
             )
 
-            // RTH Altitude
             SettingSliderRow(
                 label = "Return-to-Home Altitude",
-                valueText = "${settings.rthAltitudeMeters.roundToInt()} m",
+                valueText = "${settings.rthAltitudeMeters.roundToInt()} m AGL",
                 value = settings.rthAltitudeMeters,
                 range = 20f..100f,
                 onChange = { v -> onUpdateSettings { it.copy(rthAltitudeMeters = v) } }
             )
 
-            // Wind Simulation Speed
             SettingSliderRow(
                 label = "Simulated Wind Speed",
                 valueText = "${"%.1f".format(settings.windSpeedMs)} m/s",
@@ -148,7 +191,6 @@ fun FlightSettingsSheet(
                 onChange = { v -> onUpdateSettings { it.copy(windSpeedMs = v) } }
             )
 
-            // Mission Finish Action
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Mission Completion Action",
@@ -170,7 +212,6 @@ fun FlightSettingsSheet(
                 }
             }
 
-            // Battery Swap + Emergency Motor Cut
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)

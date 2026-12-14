@@ -9,10 +9,10 @@ import androidx.room.RoomDatabase
     entities = [
         MissionEntity::class,
         WaypointEntity::class,
-        OfflineRegionEntity::class,
+        OfflinePackageEntity::class,
         FlightLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AeroGridDatabase : RoomDatabase() {
@@ -28,7 +28,10 @@ abstract class AeroGridDatabase : RoomDatabase() {
                     context.applicationContext,
                     AeroGridDatabase::class.java,
                     "aerogrid_drone_db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

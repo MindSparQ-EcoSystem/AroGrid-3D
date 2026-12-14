@@ -10,7 +10,8 @@ import kotlin.math.sin
 
 /**
  * Pure Kotlin 6-DoF Drone Kinematics, Mode 2 Input Mixer, Aerodynamic Drag/Wind Model,
- * Pure-Pursuit Waypoint Autopilot, Geofence Enforcer, and RTH Safety Controller.
+ * Pure-Pursuit Waypoint Autopilot, Copernicus DEM Terrain-Following Controller,
+ * Geofence Enforcer, and RTH Safety System.
  */
 class DronePhysicsEngine {
 
@@ -18,10 +19,6 @@ class DronePhysicsEngine {
     private var rthClimbingPhase: Boolean = false
     private var usedAutoMissionInSession: Boolean = false
     private var usedManualInSession: Boolean = false
-
-    fun loadMissionWaypoints(waypoints: List<WaypointDraft>) {
-        activeMissionWaypoints = waypoints
-    }
 
     fun startTakeoff(current: DroneTelemetry): DroneTelemetry {
         if (current.batteryPercent <= 5f) return current
@@ -87,6 +84,7 @@ class DronePhysicsEngine {
         return current.copy(
             flightState = FlightState.DISARMED,
             altitudeMeters = 0f,
+            altitudeMsl = current.groundElevationMsl,
             velocityNorth = 0f,
             velocityEast = 0f,
             velocityUp = 0f,
@@ -95,29 +93,26 @@ class DronePhysicsEngine {
             rollDeg = 0f,
             rotorRpmFactor = 0f,
             activeWaypointIndex = -1,
-            activeWaypointHoverRemaining = 0f
+            activeWaypointHoverRemaining = 0f,
+            terrainClearanceWarning = false
         )
     }
 
     fun getSessionModeSummary(): String = when {
         usedAutoMissionInSession && usedManualInSession -> "Hybrid (Manual M2 + Auto Mission)"
-        usedAutoMissionInSession -> "Auto Waypoint Mission"
+        usedAutoMissionInSession -> "Auto Terrain-Aware Mission"
         else -> "Manual Mode 2 Flight"
     }
 
-    /**
-     * Advances drone 6-DoF state by dtSec (clamped to <= 0.05s for numerical stability).
-     * Returns pair of (updatedTelemetry, justLandedForLog).
-     */
     fun step(
         current: DroneTelemetry,
         joystick: JoystickInput,
         settings: FlightSettings,
-        dtRawSec: Float
+        dtRawSec: Float,
+        sampleGroundElevationMsl: (Double, Double) -> Float
     ): Pair<DroneTelemetry, Boolean> {
         val dt = dtRawSec.coerceIn(0.001f, 0.05f)
 
-        // Spin rotors smoothly
         val targetRpm = when (current.flightState) {
             FlightState.DISARMED -> 0f
             FlightState.ARMED -> 0.4f
@@ -128,12 +123,16 @@ class DronePhysicsEngine {
         val rotorPhase = ((current.rotorPhaseRad + rpm * 46f * dt) % (2f * PI.toFloat()))
 
         if (current.flightState == FlightState.DISARMED) {
+            val gnd = sampleGroundElevationMsl(current.latitude, current.longitude)
             return current.copy(
+                groundElevationMsl = gnd,
+                altitudeMsl = gnd,
                 rotorRpmFactor = rpm,
                 rotorPhaseRad = rotorPhase,
                 pitchDeg = lerp(current.pitchDeg, 0f, (dt * 8f).coerceAtMost(1f)),
                 rollDeg = lerp(current.rollDeg, 0f, (dt * 8f).coerceAtMost(1f)),
-                groundSpeedMs = 0f
+                groundSpeedMs = 0f,
+                terrainClearanceWarning = false
             ) to false
         }
 
@@ -156,7 +155,6 @@ class DronePhysicsEngine {
             state = state.copy(flightState = FlightState.HOVER)
         }
 
-        // Low-battery automatic RTH safety trigger
         if (state.flightState.isAirborne &&
             state.flightState != FlightState.RTH &&
             state.flightState != FlightState.LANDING &&
@@ -166,7 +164,6 @@ class DronePhysicsEngine {
             state = startRth(state, settings, dueToLowBattery = true)
         }
 
-        // Desired world velocities (ENU) + yaw rate depending on flight mode
         var targetVN = 0f
         var targetVE = 0f
         var targetVU = 0f
@@ -195,9 +192,6 @@ class DronePhysicsEngine {
             }
 
             FlightState.HOVER, FlightState.MANUAL -> {
-                // Standard Mode 2 Controls:
-                // Left stick X -> Yaw rate, Left stick Y -> Climb/Descend
-                // Right stick Y -> Forward/Backward (body X), Right stick X -> Strafe Right/Left (body Y)
                 val yawRateDegPerSec = 95f
                 newYaw = GeodeticMath.normalizeHeading(state.yawDeg + joystick.yaw * yawRateDegPerSec * dt)
 
@@ -205,12 +199,10 @@ class DronePhysicsEngine {
                 val forwardSpeed = joystick.pitch * settings.maxHorizontalSpeedMs
                 val strafeSpeed = joystick.roll * settings.maxHorizontalSpeedMs * 0.85f
 
-                // Body-to-ENU rotation (Heading 0° = North, 90° = East)
                 targetVN = (forwardSpeed * cos(headingRad) - strafeSpeed * sin(headingRad)).toFloat()
                 targetVE = (forwardSpeed * sin(headingRad) + strafeSpeed * cos(headingRad)).toFloat()
                 targetVU = joystick.throttle * settings.maxVerticalSpeedMs
 
-                // Touchdown landing when pilot holds full down throttle near ground
                 if (state.altitudeMeters <= 0.3f && joystick.throttle < -0.55f) {
                     nextFlightState = FlightState.DISARMED
                     justLanded = true
@@ -222,10 +214,7 @@ class DronePhysicsEngine {
                     nextFlightState = when (settings.missionFinishAction) {
                         MissionFinishAction.HOVER -> FlightState.HOVER
                         MissionFinishAction.LAND -> FlightState.LANDING
-                        MissionFinishAction.RTH -> {
-                            val rth = startRth(state, settings)
-                            rth.flightState
-                        }
+                        MissionFinishAction.RTH -> startRth(state, settings).flightState
                     }
                     wpIndex = -1
                 } else {
@@ -234,13 +223,19 @@ class DronePhysicsEngine {
                         state.latitude, state.longitude, wp.latitude, wp.longitude
                     )
                     val horizDist = hypot(dNorth, dEast)
-                    val altErr = wp.altitudeMeters.coerceIn(5f, settings.maxAltitudeMeters) - state.altitudeMeters
 
-                    // First climb to safe clearance if starting from ground
+                    // Target altitude: Terrain-Following uses AGL directly; Barometric uses Home MSL + target
+                    val desiredAgl = if (settings.terrainFollowingEnabled) {
+                        wp.altitudeMeters.coerceIn(settings.minTerrainClearanceMeters, settings.maxAltitudeMeters)
+                    } else {
+                        val targetMsl = state.homeGroundElevationMsl + wp.altitudeMeters
+                        (targetMsl - state.groundElevationMsl).coerceIn(3f, settings.maxAltitudeMeters)
+                    }
+                    val altErr = desiredAgl - state.altitudeMeters
+
                     if (state.altitudeMeters < 8f && horizDist > 5.0) {
-                        targetVU = settings.maxVerticalSpeedMs * 0.8f
-                    } else if (horizDist <= 2.2 && abs(altErr) <= 1.2f) {
-                        // Arrived at waypoint: hover for configured hoverSeconds
+                        targetVU = settings.maxVerticalSpeedMs * 0.85f
+                    } else if (horizDist <= 2.2 && abs(altErr) <= 1.5f) {
                         if (wpHoverRem <= 0f && wp.hoverSeconds > 0) {
                             wpHoverRem = wp.hoverSeconds.toFloat()
                         }
@@ -253,31 +248,23 @@ class DronePhysicsEngine {
                                 nextFlightState = when (settings.missionFinishAction) {
                                     MissionFinishAction.HOVER -> FlightState.HOVER
                                     MissionFinishAction.LAND -> FlightState.LANDING
-                                    MissionFinishAction.RTH -> {
-                                        val rth = startRth(state, settings)
-                                        rth.flightState
-                                    }
+                                    MissionFinishAction.RTH -> startRth(state, settings).flightState
                                 }
                             }
                         }
                     } else {
-                        // Pure Pursuit guidance toward active waypoint
-                        val desiredBearing = Math.toDegrees(atan2(dEast, dNorth)).toFloat().let {
-                            GeodeticMath.normalizeHeading(it)
-                        }
+                        val desiredBearing = GeodeticMath.normalizeHeading(Math.toDegrees(atan2(dEast, dNorth)).toFloat())
                         val yawDelta = GeodeticMath.shortestAngleDeltaDeg(state.yawDeg, desiredBearing)
                         newYaw = GeodeticMath.normalizeHeading(
                             state.yawDeg + yawDelta.coerceIn(-110f * dt, 110f * dt)
                         )
-
                         val cruiseSpeed = wp.speedMs.coerceIn(3f, settings.maxHorizontalSpeedMs)
-                        // Smooth braking curve within 16m of waypoint
                         val desiredSpeed = min(cruiseSpeed, (horizDist.toFloat() * 0.85f).coerceAtLeast(1.2f))
                         if (horizDist > 0.2) {
                             targetVN = (dNorth / horizDist * desiredSpeed).toFloat()
                             targetVE = (dEast / horizDist * desiredSpeed).toFloat()
                         }
-                        targetVU = (altErr * 0.9f).coerceIn(-settings.maxVerticalSpeedMs, settings.maxVerticalSpeedMs)
+                        targetVU = (altErr * 1.1f).coerceIn(-settings.maxVerticalSpeedMs, settings.maxVerticalSpeedMs)
                     }
                 }
             }
@@ -292,9 +279,7 @@ class DronePhysicsEngine {
                 if (rthClimbingPhase) {
                     val altErr = safeAlt - state.altitudeMeters
                     targetVU = (altErr * 1.1f).coerceIn(1.0f, settings.maxVerticalSpeedMs)
-                    if (altErr <= 1.0f) {
-                        rthClimbingPhase = false
-                    }
+                    if (altErr <= 1.0f) rthClimbingPhase = false
                 } else if (horizDist > 1.8) {
                     val desiredBearing = GeodeticMath.normalizeHeading(Math.toDegrees(atan2(dEast, dNorth)).toFloat())
                     val yawDelta = GeodeticMath.shortestAngleDeltaDeg(state.yawDeg, desiredBearing)
@@ -304,14 +289,13 @@ class DronePhysicsEngine {
                     val speed = min(settings.maxHorizontalSpeedMs * 0.82f, (horizDist.toFloat() * 0.8f).coerceAtLeast(1.2f))
                     targetVN = (dNorth / horizDist * speed).toFloat()
                     targetVE = (dEast / horizDist * speed).toFloat()
-                    targetVU = ((safeAlt - state.altitudeMeters) * 0.5f).coerceIn(-2f, 2f)
+                    targetVU = ((safeAlt - state.altitudeMeters) * 0.7f).coerceIn(-2.5f, 3.5f)
                 } else {
                     nextFlightState = FlightState.LANDING
                 }
             }
 
             FlightState.LANDING -> {
-                // Smooth precision descent curve (slows down below 5m AGL)
                 val descentSpeed = if (state.altitudeMeters > 5f) -3.2f else -1.35f
                 targetVU = descentSpeed
                 if (state.altitudeMeters <= 0.15f) {
@@ -323,25 +307,30 @@ class DronePhysicsEngine {
             FlightState.DISARMED -> Unit
         }
 
-        // Apply wind disturbance when airborne (pilot & autopilot counteract it with realistic subtle drift)
         val windRad = Math.toRadians(settings.windDirectionDeg.toDouble())
         val windGustN = if (state.altitudeMeters > 2f) (cos(windRad) * settings.windSpeedMs * 0.14).toFloat() else 0f
         val windGustE = if (state.altitudeMeters > 2f) (sin(windRad) * settings.windSpeedMs * 0.14).toFloat() else 0f
 
-        // Smooth aerodynamic inertia & damping
-        val accelResponse = 3.8f
-        val verticalResponse = 4.6f
-        val newVN = lerp(state.velocityNorth, targetVN + windGustN, (dt * accelResponse).coerceAtMost(1f))
-        val newVE = lerp(state.velocityEast, targetVE + windGustE, (dt * accelResponse).coerceAtMost(1f))
-        val newVU = lerp(state.velocityUp, targetVU, (dt * verticalResponse).coerceAtMost(1f))
+        val newVN = lerp(state.velocityNorth, targetVN + windGustN, (dt * 3.8f).coerceAtMost(1f))
+        val newVE = lerp(state.velocityEast, targetVE + windGustE, (dt * 3.8f).coerceAtMost(1f))
+        val newVU = lerp(state.velocityUp, targetVU, (dt * 4.6f).coerceAtMost(1f))
 
-        // Integrate ENU displacement into WGS-84 Lat/Lng
         val stepNorth = (newVN * dt).toDouble()
         val stepEast = (newVE * dt).toDouble()
         var nextPos = GeodeticMath.offsetByEnuMeters(state.latitude, state.longitude, stepNorth, stepEast)
-        var newAlt = (state.altitudeMeters + newVU * dt).coerceIn(0f, settings.maxAltitudeMeters)
 
-        // Enforce horizontal Geofence safety boundary
+        // Sample real Copernicus/Local DEM terrain elevation at the new horizontal coordinate
+        val nextGroundMsl = sampleGroundElevationMsl(nextPos.latitude, nextPos.longitude)
+        val terrainDeltaM = nextGroundMsl - state.groundElevationMsl
+
+        // Compute new AGL: in Terrain-Following mode, flight controller compensates slope automatically;
+        // in fixed barometric mode, rising hills reduce AGL clearance realistically!
+        var newAltAgl = if (settings.terrainFollowingEnabled && nextFlightState != FlightState.LANDING) {
+            (state.altitudeMeters + newVU * dt).coerceIn(0f, settings.maxAltitudeMeters)
+        } else {
+            (state.altitudeMeters + newVU * dt - terrainDeltaM).coerceIn(0f, settings.maxAltitudeMeters)
+        }
+
         var distFromHome = GeodeticMath.distanceMeters(
             state.homeLatitude, state.homeLongitude, nextPos.latitude, nextPos.longitude
         )
@@ -358,11 +347,13 @@ class DronePhysicsEngine {
             distFromHome = settings.geofenceRadiusMeters.toDouble()
         }
 
-        if (justLanded) {
-            newAlt = 0f
-        }
+        if (justLanded) newAltAgl = 0f
 
-        // Compute realistic 3D body pitch & roll tilt angles from body-frame velocity & acceleration
+        val terrainWarning = nextFlightState.isAirborne &&
+            nextFlightState != FlightState.TAKING_OFF &&
+            nextFlightState != FlightState.LANDING &&
+            newAltAgl < settings.minTerrainClearanceMeters
+
         val headingRad = Math.toRadians(newYaw.toDouble())
         val bodyForwardVel = (newVN * cos(headingRad) + newVE * sin(headingRad)).toFloat()
         val bodyRightVel = (-newVN * sin(headingRad) + newVE * cos(headingRad)).toFloat()
@@ -379,12 +370,10 @@ class DronePhysicsEngine {
         val groundSpeed = if (justLanded) 0f else GeodeticMath.horizontalSpeed(newVN, newVE)
         val stepDist = hypot(stepNorth, stepEast)
 
-        // Realistic battery consumption model (hover base + climb & speed power factor)
         val thrustLoad = 1f + (groundSpeed / settings.maxHorizontalSpeedMs) * 0.45f + (newVU.coerceAtLeast(0f) / 6f) * 0.6f
         val drainPerSec = if (nextFlightState.isAirborne) 0.14f * thrustLoad else 0.01f
         val newBattery = (state.batteryPercent - drainPerSec * dt).coerceIn(0f, 100f)
 
-        // Force auto-land if battery hits critical 3%
         if (newBattery <= 3f && nextFlightState.isAirborne) {
             nextFlightState = FlightState.LANDING
         }
@@ -396,7 +385,9 @@ class DronePhysicsEngine {
         val updated = state.copy(
             latitude = nextPos.latitude,
             longitude = nextPos.longitude,
-            altitudeMeters = newAlt,
+            altitudeMeters = newAltAgl,
+            groundElevationMsl = nextGroundMsl,
+            altitudeMsl = nextGroundMsl + newAltAgl,
             yawDeg = newYaw,
             pitchDeg = newPitch,
             rollDeg = newRoll,
@@ -413,8 +404,9 @@ class DronePhysicsEngine {
             activeWaypointIndex = if (justLanded) -1 else wpIndex,
             activeWaypointHoverRemaining = if (justLanded) 0f else wpHoverRem,
             geofenceWarning = geofenceWarning,
+            terrainClearanceWarning = terrainWarning,
             flightDurationSeconds = state.flightDurationSeconds + dt,
-            sessionMaxAltitudeMeters = maxOf(state.sessionMaxAltitudeMeters, newAlt),
+            sessionMaxAltitudeMeters = maxOf(state.sessionMaxAltitudeMeters, newAltAgl),
             sessionMaxSpeedMs = maxOf(state.sessionMaxSpeedMs, groundSpeed),
             sessionDistanceFlownMeters = state.sessionDistanceFlownMeters + stepDist
         )
