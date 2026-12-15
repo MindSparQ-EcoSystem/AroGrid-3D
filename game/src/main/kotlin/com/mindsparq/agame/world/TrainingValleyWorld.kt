@@ -1,6 +1,8 @@
 package com.mindsparq.agame.world
 
 import com.mindsparq.agame.core.SeededRandom
+import com.mindsparq.agame.model.EnemyBehavior
+import com.mindsparq.agame.model.EnemyDefinition
 import com.mindsparq.agame.model.GameCheckpoint
 import com.mindsparq.agame.model.GameCheckpointType
 import com.mindsparq.agame.model.GameCollectible
@@ -90,11 +92,33 @@ object TrainingValleyWorld {
             )
         )
 
+        val enemies = listOf(
+            EnemyDefinition(
+                id = "drone_patrol_1",
+                name = "Scout Drone",
+                position = jitter(20f, 145f),
+                patrolRadiusMeters = 26f,
+                speedMps = 5.5f,
+                damage = 1,
+                behavior = EnemyBehavior.PATROL
+            ),
+            EnemyDefinition(
+                id = "drone_patrol_2",
+                name = "Scout Drone",
+                position = jitter(-15f, 255f),
+                patrolRadiusMeters = 22f,
+                speedMps = 6.0f,
+                damage = 1,
+                behavior = EnemyBehavior.CHASE
+            )
+        )
+
         return GameWorld(
             id = LEVEL_ID,
             seed = seed,
             checkpoints = checkpoints,
             collectibles = collectibles,
+            enemies = enemies,
             boundsMeters = 340f
         )
     }

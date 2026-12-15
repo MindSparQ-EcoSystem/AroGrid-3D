@@ -49,6 +49,25 @@ enum class GameCollectibleType {
     STAR
 }
 
+enum class EnemyBehavior { PATROL, CHASE }
+
+data class EnemyDefinition(
+    val id: String,
+    val name: String,
+    val position: GameVec2,
+    val patrolRadiusMeters: Float = 24f,
+    val speedMps: Float = 4f,
+    val damage: Int = 1,
+    val behavior: EnemyBehavior = EnemyBehavior.PATROL
+)
+
+data class EnemyRuntimeState(
+    val id: String,
+    val position: GameVec2,
+    val headingDeg: Float = 0f,
+    val defeated: Boolean = false
+)
+
 data class GameCollectible(
     val id: String,
     val type: GameCollectibleType,
@@ -69,6 +88,7 @@ data class GameWorld(
     val seed: Long,
     val checkpoints: List<GameCheckpoint>,
     val collectibles: List<GameCollectible>,
+    val enemies: List<EnemyDefinition> = emptyList(),
     val boundsMeters: Float = 320f
 )
 
@@ -82,6 +102,7 @@ data class GameSessionState(
     val completedCheckpointIds: Set<String> = emptySet(),
     val completedTaskIds: Set<String> = emptySet(),
     val collectedIds: Set<String> = emptySet(),
+    val enemies: List<EnemyRuntimeState> = emptyList(),
     val score: Int = 0,
     val lives: Int = 3,
     val elapsedMs: Long = 0L,

@@ -3,10 +3,14 @@ package com.mindsparq.agame.core
 import com.mindsparq.agame.model.GameCheckpoint
 import com.mindsparq.agame.model.GameCheckpointType
 import com.mindsparq.agame.model.GameCollectible
+import com.mindsparq.agame.model.EnemyRuntimeState
 import com.mindsparq.agame.model.GameSessionState
 import com.mindsparq.agame.model.GameVec2
 import com.mindsparq.agame.model.GameWorld
 import com.mindsparq.agame.model.PlayerSnapshot
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -41,6 +45,7 @@ class GameSessionEngine(
         completedCheckpointIds = emptySet(),
         completedTaskIds = emptySet(),
         collectedIds = emptySet(),
+        enemies = world.enemies.map { EnemyRuntimeState(id = it.id, position = it.position) },
         score = 0,
         lives = maxLives.coerceAtLeast(1),
         elapsedMs = 0L,
@@ -94,14 +99,60 @@ class GameSessionEngine(
 
         var next = _state.value
         repeat(steps) {
+            if (next.status != GameState.RUNNING) return@repeat
             next = next.copy(
                 elapsedMs = next.elapsedMs + clock.fixedStepMs,
                 tickCount = next.tickCount + 1L
             )
+            next = advanceEnemies(next, clock.fixedStepMs)
         }
         _state.value = next
-        emit(GameEvent.Tick(next.elapsedMs, next.tickCount))
-        evaluateProximity()
+        if (next.status == GameState.RUNNING) {
+            emit(GameEvent.Tick(next.elapsedMs, next.tickCount))
+            evaluateProximity()
+        }
+    }
+
+    private fun advanceEnemies(state: GameSessionState, stepMs: Long): GameSessionState {
+        if (state.status != GameState.RUNNING || world.enemies.isEmpty()) return state
+        val dtSec = stepMs / 1000f
+        var nextState = state
+        val updated = world.enemies.map { def ->
+            val runtime = nextState.enemies.firstOrNull { it.id == def.id } ?: EnemyRuntimeState(def.id, def.position)
+            if (runtime.defeated) return@map runtime
+            // simple patrol around spawn, chase a bit when player is near
+            val target = if (state.player.position.distanceTo(runtime.position) < def.patrolRadiusMeters * 1.5f) {
+                state.player.position
+            } else {
+                val angle = (state.elapsedMs / 700.0) + def.id.hashCode() * 0.1
+                GameVec2(
+                    def.position.xMeters + cos(angle).toFloat() * def.patrolRadiusMeters,
+                    def.position.yMeters + sin(angle).toFloat() * def.patrolRadiusMeters
+                )
+            }
+            val dx = target.xMeters - runtime.position.xMeters
+            val dy = target.yMeters - runtime.position.yMeters
+            val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            val move = (def.speedMps * dtSec).coerceAtMost(dist)
+            val nx = if (dist > 0.001f) runtime.position.xMeters + (dx / dist) * move else runtime.position.xMeters
+            val ny = if (dist > 0.001f) runtime.position.yMeters + (dy / dist) * move else runtime.position.yMeters
+            val heading = if (dist > 0.001f) ((Math.toDegrees(atan2(dx.toDouble(), dy.toDouble())) + 360.0) % 360.0).toFloat() else runtime.headingDeg
+            val moved = runtime.copy(position = GameVec2(nx, ny), headingDeg = heading)
+            // collision with player
+            val hitRadius = 7f
+            if (nextState.status == GameState.RUNNING && moved.position.distanceTo(nextState.player.position) <= hitRadius) {
+                val lives = (nextState.lives - def.damage).coerceAtLeast(0)
+                nextState = nextState.copy(lives = lives)
+                emit(GameEvent.LivesChanged(lives))
+                if (lives == 0) {
+                    nextState = nextState.copy(status = GameState.DEFEAT)
+                    emit(GameEvent.LevelFailed(world.id, "enemy_${def.id}", nextState.elapsedMs))
+                }
+                return@map moved.copy(defeated = true, position = def.position) // simple hit/reset enemy
+            }
+            moved
+        }
+        return nextState.copy(enemies = updated)
     }
 
     fun completeTask(taskId: String) {

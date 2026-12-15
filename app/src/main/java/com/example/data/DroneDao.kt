@@ -91,4 +91,14 @@ interface DroneDao {
 
     @Query("DELETE FROM mobile_track_points")
     suspend fun clearMobileTrackPoints()
+
+    // Adventure game save (local only, separate from drone simulation)
+    @Query("SELECT * FROM adventure_saves WHERE worldId = :worldId LIMIT 1")
+    suspend fun getAdventureSave(worldId: String): AdventureSaveEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAdventureSave(save: AdventureSaveEntity)
+
+    @Query("DELETE FROM adventure_saves WHERE worldId = :worldId")
+    suspend fun deleteAdventureSave(worldId: String)
 }

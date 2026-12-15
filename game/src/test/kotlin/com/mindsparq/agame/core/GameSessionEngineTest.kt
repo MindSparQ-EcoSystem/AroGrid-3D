@@ -178,11 +178,39 @@ class GameSessionEngineTest {
         assertEquals(first, second)
         assertEquals(5, first.checkpoints.size)
         assertEquals(3, first.collectibles.size)
+        assertEquals(2, first.enemies.size)
 
         val engine = GameSessionEngine(first)
         engine.start()
         val started = engine.events.first { it is GameEvent.SessionStarted }
         assertTrue(started is GameEvent.SessionStarted)
         assertEquals(99L, (started as GameEvent.SessionStarted).seed)
+    }
+
+    @Test
+    fun `enemy collision damages player and can defeat`() {
+        val enemy = com.mindsparq.agame.model.EnemyDefinition(
+            id = "e1",
+            name = "Scout",
+            position = GameVec2(0f, 0f),
+            patrolRadiusMeters = 1f,
+            speedMps = 0f,
+            damage = 1
+        )
+        val w = GameWorld(
+            id = "enemy_world",
+            seed = 1L,
+            checkpoints = listOf(GameCheckpoint("g", "G", GameVec2(500f, 500f), 10f, GameCheckpointType.GATE)),
+            collectibles = emptyList(),
+            enemies = listOf(enemy),
+            boundsMeters = 500f
+        )
+        val engine = GameSessionEngine(w, maxLives = 1)
+        engine.start()
+        engine.updatePlayer(GameVec2(0f, 0f), 0f)
+        engine.tick(16L)
+        val state = engine.state.value
+        assertEquals(0, state.lives)
+        assertEquals(GameState.DEFEAT, state.status)
     }
 }

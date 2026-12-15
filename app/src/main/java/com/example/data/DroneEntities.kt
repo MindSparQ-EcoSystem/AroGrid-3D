@@ -141,3 +141,24 @@ data class OfflineRegionEntity(
     fun contains(lat: Double, lng: Double): Boolean =
         lat in minLat..maxLat && lng in minLng..maxLng
 }
+
+/** Adventure-mode save (separate from drone simulation logs/missions). */
+@Entity(tableName = "adventure_saves")
+data class AdventureSaveEntity(
+    @PrimaryKey val worldId: String,
+    val seed: Long,
+    val status: String,
+    val playerX: Float,
+    val playerY: Float,
+    val playerSpeedMps: Float,
+    val playerHeadingDeg: Float,
+    val checkpointIndex: Int,
+    val completedCheckpointIdsCsv: String,
+    val completedTaskIdsCsv: String,
+    val collectedIdsCsv: String,
+    val score: Int,
+    val lives: Int,
+    val elapsedMs: Long,
+    val tickCount: Long,
+    val updatedAt: Long = System.currentTimeMillis()
+)

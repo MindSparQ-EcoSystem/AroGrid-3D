@@ -12,9 +12,10 @@ import androidx.room.RoomDatabase
         OfflinePackageEntity::class,
         FlightLogEntity::class,
         OfflineRegionEntity::class,
-        MobileTrackPointEntity::class
+        MobileTrackPointEntity::class,
+        AdventureSaveEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AeroGridDatabase : RoomDatabase() {

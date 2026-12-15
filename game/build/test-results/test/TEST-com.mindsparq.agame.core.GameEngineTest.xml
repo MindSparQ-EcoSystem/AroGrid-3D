@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.mindsparq.agame.core.GameEngineTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-14T18:10:20.675Z" hostname="Samay" time="0.007">
+<testsuite name="com.mindsparq.agame.core.GameEngineTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-15T01:58:01.658Z" hostname="Samay" time="0.146">
   <properties/>
-  <testcase name="pause freezes simulation and resume continues" classname="com.mindsparq.agame.core.GameEngineTest" time="0.002"/>
+  <testcase name="pause freezes simulation and resume continues" classname="com.mindsparq.agame.core.GameEngineTest" time="0.014"/>
   <testcase name="completion and failure are terminal states" classname="com.mindsparq.agame.core.GameEngineTest" time="0.001"/>
-  <testcase name="start creates running session and emits event" classname="com.mindsparq.agame.core.GameEngineTest" time="0.003"/>
-  <testcase name="same seed and dt sequence produce identical snapshots" classname="com.mindsparq.agame.core.GameEngineTest" time="0.0"/>
-  <testcase name="tick advances elapsed time in fixed steps" classname="com.mindsparq.agame.core.GameEngineTest" time="0.001"/>
+  <testcase name="start creates running session and emits event" classname="com.mindsparq.agame.core.GameEngineTest" time="0.129"/>
+  <testcase name="same seed and dt sequence produce identical snapshots" classname="com.mindsparq.agame.core.GameEngineTest" time="0.001"/>
+  <testcase name="tick advances elapsed time in fixed steps" classname="com.mindsparq.agame.core.GameEngineTest" time="0.0"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>
