@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.mindsparq.agame.core.GameSessionEngineTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-14T18:10:20.523Z" hostname="Samay" time="0.144">
+  <properties/>
+  <testcase name="training valley layout is deterministic for the same seed" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.129"/>
+  <testcase name="gate checkpoint fires once and advances without replaying" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.002"/>
+  <testcase name="all checkpoints completed means level complete with summed score" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.001"/>
+  <testcase name="collectible is scored only once" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.001"/>
+  <testcase name="task checkpoint stays locked until task is complete" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.0"/>
+  <testcase name="landing checkpoint requires speed below limit" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.001"/>
+  <testcase name="collection checkpoint requires its collectibles" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.0"/>
+  <testcase name="pause freezes time and lives exhaustion fails the level" classname="com.mindsparq.agame.core.GameSessionEngineTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

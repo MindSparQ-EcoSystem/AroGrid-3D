@@ -6,7 +6,9 @@ class FlightRepository(private val dao: DroneDao) {
 
     val missions: Flow<List<MissionWithWaypoints>> = dao.observeMissionsWithWaypoints()
     val offlinePackages: Flow<List<OfflinePackageEntity>> = dao.observeOfflinePackages()
+    val offlineRegions: Flow<List<OfflineRegionEntity>> = dao.observeOfflineRegions()
     val flightLogs: Flow<List<FlightLogEntity>> = dao.observeFlightLogs()
+    val mobileTrackPoints: Flow<List<MobileTrackPointEntity>> = dao.observeMobileTrackPoints()
 
     suspend fun seedStarterDataIfEmpty() {
         if (dao.getMissionCount() == 0) {
@@ -59,54 +61,8 @@ class FlightRepository(private val dao: DroneDao) {
             )
         }
 
-        if (dao.getOfflinePackageCount() == 0) {
-            // Built-in Offline Nepal Regional DEM & Topo Packs (zero network, ready for Butwal, Dang & Kathmandu offline tests)
-            dao.insertOfflinePackage(
-                OfflinePackageEntity(
-                    name = "Butwal & Palpa Chure (Built-in DEM)",
-                    format = OfflinePackageFormat.NEPAL_DEM_PACK.id,
-                    filePath = "builtin://butwal_palpa",
-                    attribution = "© OpenStreetMap · Copernicus GLO-30 Calibrated DEM",
-                    minLat = 27.64, maxLat = 27.78, minLng = 83.38, maxLng = 83.52,
-                    minZoom = 11, maxZoom = 17,
-                    sizeBytes = 420_000L,
-                    tileCount = 0,
-                    integritySha256 = "BUILTIN-BTW-DEM",
-                    isBuiltIn = true,
-                    status = "READY OFFLINE"
-                )
-            )
-            dao.insertOfflinePackage(
-                OfflinePackageEntity(
-                    name = "Dang Valley & Siwalik (Built-in DEM)",
-                    format = OfflinePackageFormat.NEPAL_DEM_PACK.id,
-                    filePath = "builtin://dang_valley",
-                    attribution = "© OpenStreetMap · Copernicus GLO-30 Calibrated DEM",
-                    minLat = 27.96, maxLat = 28.14, minLng = 82.38, maxLng = 82.58,
-                    minZoom = 11, maxZoom = 17,
-                    sizeBytes = 460_000L,
-                    tileCount = 0,
-                    integritySha256 = "BUILTIN-DNG-DEM",
-                    isBuiltIn = true,
-                    status = "READY OFFLINE"
-                )
-            )
-            dao.insertOfflinePackage(
-                OfflinePackageEntity(
-                    name = "Kathmandu Valley Basin (Built-in DEM)",
-                    format = OfflinePackageFormat.NEPAL_DEM_PACK.id,
-                    filePath = "builtin://kathmandu_valley",
-                    attribution = "© OpenStreetMap · Copernicus GLO-30 Calibrated DEM",
-                    minLat = 27.64, maxLat = 27.79, minLng = 85.24, maxLng = 85.42,
-                    minZoom = 11, maxZoom = 17,
-                    sizeBytes = 510_000L,
-                    tileCount = 0,
-                    integritySha256 = "BUILTIN-KTM-DEM",
-                    isBuiltIn = true,
-                    status = "READY OFFLINE"
-                )
-            )
-        }
+        // Built-in Nepal DEM sectors are provided via PlacePresets/NepalSectors without cluttering imported archive packages
+        dao.deleteBuiltinDemPackages()
     }
 
     suspend fun saveMission(mission: MissionEntity, waypoints: List<WaypointEntity>): Long =
@@ -121,4 +77,8 @@ class FlightRepository(private val dao: DroneDao) {
     suspend fun insertFlightLog(log: FlightLogEntity): Long = dao.insertFlightLog(log)
 
     suspend fun deleteFlightLog(logId: Long) = dao.deleteFlightLogById(logId)
+
+    suspend fun insertMobileTrackPoint(point: MobileTrackPointEntity) = dao.insertMobileTrackPoint(point)
+
+    suspend fun clearMobileTrackPoints() = dao.clearMobileTrackPoints()
 }

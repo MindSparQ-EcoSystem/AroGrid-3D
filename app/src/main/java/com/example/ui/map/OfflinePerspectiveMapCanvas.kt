@@ -13,7 +13,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -60,6 +63,7 @@ import kotlin.math.sin
  */
 @Composable
 fun OfflinePerspectiveMapCanvas(
+    telemetryFlow: StateFlow<DroneTelemetry>,
     telemetry: DroneTelemetry,
     cameraMode: CameraFollowMode,
     activeOfflinePackage: OfflinePackageEntity?,
@@ -84,19 +88,36 @@ fun OfflinePerspectiveMapCanvas(
     var camTilt by remember { mutableFloatStateOf(cameraMode.defaultTilt) }
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
 
-    LaunchedEffect(telemetry.latitude, telemetry.longitude, telemetry.yawDeg, cameraMode) {
-        camTilt += (cameraMode.defaultTilt - camTilt) * 0.14f
-        when (cameraMode) {
-            CameraFollowMode.CHASE_3D -> {
-                camLat += (telemetry.latitude - camLat) * 0.22
-                camLng += (telemetry.longitude - camLng) * 0.22
-                val deltaYaw = GeodeticMath.shortestAngleDeltaDeg(camBearing, telemetry.yawDeg)
-                camBearing = GeodeticMath.normalizeHeading(camBearing + deltaYaw * 0.14f)
-            }
-            CameraFollowMode.ORBIT_3D -> Unit
-            CameraFollowMode.TOP_DOWN -> {
-                val deltaNorth = GeodeticMath.shortestAngleDeltaDeg(camBearing, 0f)
-                camBearing = GeodeticMath.normalizeHeading(camBearing + deltaNorth * 0.18f)
+    LaunchedEffect(cameraMode) {
+        var prevNanos = System.nanoTime()
+        while (isActive) {
+            withFrameNanos { now ->
+                val dt = ((now - prevNanos) / 1_000_000_000.0).coerceIn(0.001, 0.05)
+                prevNanos = now
+                val t = telemetryFlow.value
+                val alphaTilt = (1.0 - kotlin.math.exp(-7.0 * dt)).toFloat()
+                camTilt += (cameraMode.defaultTilt - camTilt) * alphaTilt
+                when (cameraMode) {
+                    CameraFollowMode.CHASE_3D, CameraFollowMode.FPV_COCKPIT,
+                    CameraFollowMode.LIVE_3D -> {
+                        val alphaPos = 1.0 - kotlin.math.exp(-8.5 * dt)
+                        val alphaYaw = (1.0 - kotlin.math.exp(-6.5 * dt)).toFloat()
+                        camLat += (t.latitude - camLat) * alphaPos
+                        camLng += (t.longitude - camLng) * alphaPos
+                        val deltaYaw = GeodeticMath.shortestAngleDeltaDeg(camBearing, t.yawDeg)
+                        camBearing = GeodeticMath.normalizeHeading(camBearing + deltaYaw * alphaYaw)
+                    }
+                    CameraFollowMode.ORBIT_3D, CameraFollowMode.FREE_CAM,
+                    CameraFollowMode.MOBILE_FOLLOW_3D, CameraFollowMode.MOBILE_TOP_DOWN -> Unit
+                    CameraFollowMode.TOP_DOWN -> {
+                        val alphaPos = 1.0 - kotlin.math.exp(-7.0 * dt)
+                        val alphaYaw = (1.0 - kotlin.math.exp(-6.0 * dt)).toFloat()
+                        camLat += (t.latitude - camLat) * alphaPos
+                        camLng += (t.longitude - camLng) * alphaPos
+                        val deltaNorth = GeodeticMath.shortestAngleDeltaDeg(camBearing, 0f)
+                        camBearing = GeodeticMath.normalizeHeading(camBearing + deltaNorth * alphaYaw)
+                    }
+                }
             }
         }
     }
@@ -192,6 +213,25 @@ fun OfflinePerspectiveMapCanvas(
                 }
             }
     ) {
+        val stepDeg = when {
+            camZoom >= 17.2f -> 0.00035
+            camZoom >= 15.5f -> 0.00070
+            else -> 0.00140
+        }
+        val snappedLat = floor(camLat / stepDeg) * stepDeg
+        val snappedLng = floor(camLng / stepDeg) * stepDeg
+        val gridHalfCells = 9
+        val gridCols = gridHalfCells * 2 + 1
+        val elevations = remember(snappedLat, snappedLng, stepDeg, demRevision) {
+            Array(gridCols) { r ->
+                val lat = snappedLat + (r - gridHalfCells) * stepDeg
+                FloatArray(gridCols) { c ->
+                    val lng = snappedLng + (c - gridHalfCells) * stepDeg
+                    terrainEngine.sampleGroundElevationMsl(lat, lng)
+                }
+            }
+        }
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             @Suppress("UNUSED_VARIABLE")
             val rev = demRevision
@@ -245,14 +285,20 @@ fun OfflinePerspectiveMapCanvas(
                 }
             }
 
-            // 3. Offline 3D DEM Terrain Wireframe & Elevation Shading (Copernicus/Nepal Local DEM)
+            // 3. Offline 3D DEM Terrain Wireframe & Elevation Shading (World-Anchored, non-sliding!)
             if (!drewMbTiles) {
                 drawOffline3DTerrainMesh(
                     centerLat = camLat,
                     centerLng = camLng,
+                    snappedLat = snappedLat,
+                    snappedLng = snappedLng,
+                    stepDeg = stepDeg,
+                    gridHalfCells = gridHalfCells,
+                    elevations = elevations,
+                    camZoom = camZoom,
                     camTiltDeg = camTilt,
                     exaggeration = terrainExaggeration,
-                    terrainEngine = terrainEngine,
+                    baseElev = elevations[gridHalfCells][gridHalfCells],
                     project = { lat, lng -> projectGeoToScreen(lat, lng, w, h) }
                 )
             }
@@ -344,58 +390,91 @@ fun OfflinePerspectiveMapCanvas(
 
         // 8. Synchronized 3D Animated Drone Layer
         Drone3DOverlay(
-            telemetry = telemetry,
-            groundScreenOffset = droneScreenAnchor,
-            cameraTiltDeg = camTilt,
-            cameraBearingDeg = camBearing,
-            cameraZoom = camZoom
+            telemetryFlow = telemetryFlow,
+            groundAnchorProvider = {
+                val t = telemetryFlow.value
+                if (canvasSize.width > 1 && canvasSize.height > 1) {
+                    projectGeoToScreen(
+                        t.latitude, t.longitude,
+                        canvasSize.width.toFloat(), canvasSize.height.toFloat()
+                    )
+                } else null
+            },
+            cameraTiltProvider = { camTilt },
+            cameraBearingProvider = { camBearing },
+            cameraZoomProvider = { camZoom },
+            cameraMode = cameraMode
         )
     }
 }
 
 /**
- * Renders a genuine 3D Elevation Wireframe + Hypsometric Relief Mesh sampled directly from
- * CopernicusTerrainEngine around the camera center — making hills (Butwal Chure, Dang, Kathmandu)
- * visually rise in 3D perspective even 100% offline!
+ * Renders a genuine World-Anchored 3D Elevation Wireframe + Shaded Hypsometric Relief Mesh
+ * sampled from CopernicusTerrainEngine — cells snap to world coordinates so ground visibly scrolls
+ * smoothly as the drone flies!
  */
 private fun DrawScope.drawOffline3DTerrainMesh(
     centerLat: Double,
     centerLng: Double,
+    snappedLat: Double,
+    snappedLng: Double,
+    stepDeg: Double,
+    gridHalfCells: Int,
+    elevations: Array<FloatArray>,
+    camZoom: Float,
     camTiltDeg: Float,
     exaggeration: Float,
-    terrainEngine: CopernicusTerrainEngine,
+    baseElev: Float,
     project: (Double, Double) -> Offset
 ) {
-    val gridHalfCells = 8
-    val cellStepMeters = 140.0
-    val baseElev = terrainEngine.sampleGroundElevationMsl(centerLat, centerLng)
     val liftFactor = (sin(Math.toRadians(camTiltDeg.toDouble())).toFloat() * 0.14f * exaggeration * density)
-
     val gridCols = gridHalfCells * 2 + 1
     val projectedPts = Array(gridCols) { Array(gridCols) { Offset.Zero } }
-    val elevations = Array(gridCols) { FloatArray(gridCols) }
 
     for (r in 0 until gridCols) {
-        val northM = (r - gridHalfCells) * cellStepMeters
+        val lat = snappedLat + (r - gridHalfCells) * stepDeg
         for (c in 0 until gridCols) {
-            val eastM = (c - gridHalfCells) * cellStepMeters
-            val geo = GeodeticMath.offsetByEnuMeters(centerLat, centerLng, northM, eastM)
-            val elev = terrainEngine.sampleGroundElevationMsl(geo.latitude, geo.longitude)
-            elevations[r][c] = elev
-            val flat = project(geo.latitude, geo.longitude)
-            val relLift = ((elev - baseElev) * liftFactor).coerceIn(-48f * density, 120f * density)
+            val lng = snappedLng + (c - gridHalfCells) * stepDeg
+            val elev = elevations[r][c]
+            val flat = project(lat, lng)
+            val relLift = ((elev - baseElev) * liftFactor).coerceIn(-56f * density, 140f * density)
             projectedPts[r][c] = Offset(flat.x, flat.y - relLift)
         }
     }
 
-    // Draw hypsometric elevation-tinted mesh lines (Emerald lowlands -> Amber mid-hills -> Cyan high ridges)
+    // 1. Filled translucent hypsometric quads with simple directional slope shading
+    val quadPath = Path()
+    for (r in 0 until gridCols - 1) {
+        for (c in 0 until gridCols - 1) {
+            val e00 = elevations[r][c]
+            val e01 = elevations[r][c + 1]
+            val e10 = elevations[r + 1][c]
+            val slopeBias = ((e10 - e00) + (e01 - e00)) * 0.008f
+            val elevDelta = ((e00 + e01 + e10) / 3f) - baseElev
+            val baseColor = when {
+                elevDelta > 120f -> AviationCyan
+                elevDelta > 35f -> CautionAmber
+                else -> TelemetryEmerald
+            }
+            val quadAlpha = (0.07f + slopeBias.coerceIn(-0.04f, 0.10f)).coerceIn(0.03f, 0.18f)
+            quadPath.reset()
+            quadPath.moveTo(projectedPts[r][c].x, projectedPts[r][c].y)
+            quadPath.lineTo(projectedPts[r][c + 1].x, projectedPts[r][c + 1].y)
+            quadPath.lineTo(projectedPts[r + 1][c + 1].x, projectedPts[r + 1][c + 1].y)
+            quadPath.lineTo(projectedPts[r + 1][c].x, projectedPts[r + 1][c].y)
+            quadPath.close()
+            drawPath(path = quadPath, color = baseColor.copy(alpha = quadAlpha))
+        }
+    }
+
+    // 2. Crisp hypsometric elevation-tinted mesh lines
     for (r in 0 until gridCols) {
         for (c in 0 until gridCols) {
             val elevDelta = elevations[r][c] - baseElev
             val meshColor = when {
-                elevDelta > 120f -> AviationCyan.copy(alpha = 0.42f)
-                elevDelta > 35f -> CautionAmber.copy(alpha = 0.34f)
-                else -> TelemetryEmerald.copy(alpha = 0.24f)
+                elevDelta > 120f -> AviationCyan.copy(alpha = 0.48f)
+                elevDelta > 35f -> CautionAmber.copy(alpha = 0.38f)
+                else -> TelemetryEmerald.copy(alpha = 0.28f)
             }
             if (c + 1 < gridCols) {
                 drawLine(
@@ -412,6 +491,35 @@ private fun DrawScope.drawOffline3DTerrainMesh(
                     end = projectedPts[r + 1][c],
                     strokeWidth = 1.1f * density
                 )
+            }
+        }
+    }
+
+    // 3. Fine ~10m world-anchored tactical crosshairs when zoomed in close so slow motion is unmistakable
+    if (camZoom >= 16.6f) {
+        val subStep = 0.00010 // ~11m
+        val subLat = floor(centerLat / subStep) * subStep
+        val subLng = floor(centerLng / subStep) * subStep
+        val armPx = 3.5f * density
+        for (sr in -6..6) {
+            val lat = subLat + sr * subStep
+            for (sc in -6..6) {
+                val lng = subLng + sc * subStep
+                val p = project(lat, lng)
+                if (p.x in -20f..(size.width + 20f) && p.y in -20f..(size.height + 20f)) {
+                    drawLine(
+                        color = AviationCyan.copy(alpha = 0.24f),
+                        start = Offset(p.x - armPx, p.y),
+                        end = Offset(p.x + armPx, p.y),
+                        strokeWidth = 1f * density
+                    )
+                    drawLine(
+                        color = AviationCyan.copy(alpha = 0.24f),
+                        start = Offset(p.x, p.y - armPx),
+                        end = Offset(p.x, p.y + armPx),
+                        strokeWidth = 1f * density
+                    )
+                }
             }
         }
     }

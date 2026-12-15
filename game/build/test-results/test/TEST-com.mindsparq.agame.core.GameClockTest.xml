@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.mindsparq.agame.core.GameClockTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-14T18:10:20.670Z" hostname="Samay" time="0.002">
+  <properties/>
+  <testcase name="consumes whole fixed steps and keeps remainder" classname="com.mindsparq.agame.core.GameClockTest" time="0.0"/>
+  <testcase name="drops time debt after long stall" classname="com.mindsparq.agame.core.GameClockTest" time="0.0"/>
+  <testcase name="reset clears pending time" classname="com.mindsparq.agame.core.GameClockTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

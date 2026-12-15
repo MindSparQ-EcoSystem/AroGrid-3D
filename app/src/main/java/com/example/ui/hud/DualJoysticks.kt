@@ -1,5 +1,10 @@
 package com.example.ui.hud
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -16,14 +21,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,13 +43,16 @@ import com.example.ui.theme.HudBorderSubtle
 import com.example.ui.theme.HudSurfaceGlass
 import com.example.ui.theme.TelemetryEmerald
 import com.example.ui.theme.TextSecondaryMuted
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Standard RC Mode 2 Dual Virtual Joysticks:
- * - Left Stick: Vertical = Throttle (Altitude Climb/Descend), Horizontal = Yaw (Heading)
- * - Right Stick: Vertical = Pitch (Forward/Back), Horizontal = Roll (Strafe Left/Right)
- * Supports independent simultaneous multi-touch on both sticks with radial clamping and auto-center.
+ * Dronelix-Inspired Tactile RC Mode 2 Dual Virtual Joysticks:
+ * - Zero-lag pointer tracking with smooth floating origin inside center zone
+ * - Glowing directional thrust chevrons (▲ ▼ ◄ ►) illuminating proportionally with stick deflection
+ * - Spring-return visual gimbal snap on release while zeroing flight input immediately
+ * - Crisp tactile haptic tick on grab & release
  */
 @Composable
 fun Mode2DualJoysticks(
@@ -94,8 +106,12 @@ private fun VirtualStickPad(
     testTagName: String,
     onAxisChanged: (x: Float, y: Float) -> Unit
 ) {
-    var knobNormalized by remember { mutableStateOf(Offset.Zero) }
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val knobAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     var isPressed by remember { mutableStateOf(false) }
+
+    val chevronPath = remember { Path() }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -111,19 +127,23 @@ private fun VirtualStickPad(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         isPressed = true
+                        runCatching { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+
                         val maxRadius = size.width * 0.36f
-                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val padCenter = Offset(size.width / 2f, size.height / 2f)
+                        val downDist = hypot(down.position.x - padCenter.x, down.position.y - padCenter.y)
+                        // Floating center within inner 24% so gentle thumb touch starts at 0 without jump
+                        val effectiveOrigin = if (downDist < size.width * 0.24f) down.position else padCenter
 
                         fun updateFromPosition(pos: Offset) {
-                            val dx = pos.x - center.x
-                            val dy = pos.y - center.y
+                            val dx = pos.x - effectiveOrigin.x
+                            val dy = pos.y - effectiveOrigin.y
                             val dist = hypot(dx, dy)
                             val clampedDist = dist.coerceAtMost(maxRadius)
                             val nx = if (dist > 0.01f) (dx / dist) * (clampedDist / maxRadius) else 0f
                             val ny = if (dist > 0.01f) (dy / dist) * (clampedDist / maxRadius) else 0f
-                            // Invert Y so dragging UP = +1.0 (Climb / Pitch Forward)
                             val norm = Offset(nx, -ny)
-                            knobNormalized = norm
+                            scope.launch { knobAnim.snapTo(norm) }
                             onAxisChanged(norm.x, norm.y)
                         }
 
@@ -140,8 +160,17 @@ private fun VirtualStickPad(
                         }
 
                         isPressed = false
-                        knobNormalized = Offset.Zero
                         onAxisChanged(0f, 0f)
+                        runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+                        scope.launch {
+                            knobAnim.animateTo(
+                                targetValue = Offset.Zero,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessHigh
+                                )
+                            )
+                        }
                     }
                 }
         ) {
@@ -150,23 +179,20 @@ private fun VirtualStickPad(
                 val outerR = size.minDimension / 2f - 4.dp.toPx()
                 val innerR = outerR * 0.56f
                 val maxTravel = size.minDimension * 0.36f
+                val norm = knobAnim.value
 
                 // Glassy gimbal base
+                drawCircle(color = HudSurfaceGlass, radius = outerR, center = center)
                 drawCircle(
-                    color = HudSurfaceGlass,
-                    radius = outerR,
-                    center = center
-                )
-                drawCircle(
-                    color = if (isPressed) accentColor.copy(alpha = 0.75f) else HudBorderSubtle,
+                    color = if (isPressed) accentColor.copy(alpha = 0.85f) else HudBorderSubtle,
                     radius = outerR,
                     center = center,
-                    style = Stroke(width = if (isPressed) 2.dp.toPx() else 1.2.dp.toPx())
+                    style = Stroke(width = if (isPressed) 2.2.dp.toPx() else 1.2.dp.toPx())
                 )
 
                 // Inner deadzone reference ring
                 drawCircle(
-                    color = accentColor.copy(alpha = 0.22f),
+                    color = accentColor.copy(alpha = if (isPressed) 0.36f else 0.22f),
                     radius = innerR,
                     center = center,
                     style = Stroke(width = 1.dp.toPx())
@@ -174,29 +200,53 @@ private fun VirtualStickPad(
 
                 // Crosshair axis guides
                 drawLine(
-                    color = accentColor.copy(alpha = 0.24f),
+                    color = accentColor.copy(alpha = 0.22f),
                     start = Offset(center.x - outerR * 0.78f, center.y),
                     end = Offset(center.x + outerR * 0.78f, center.y),
                     strokeWidth = 1.dp.toPx()
                 )
                 drawLine(
-                    color = accentColor.copy(alpha = 0.24f),
+                    color = accentColor.copy(alpha = 0.22f),
                     start = Offset(center.x, center.y - outerR * 0.78f),
                     end = Offset(center.x, center.y + outerR * 0.78f),
                     strokeWidth = 1.dp.toPx()
                 )
 
+                // Dronelix-inspired glowing directional thrust chevrons inside stick pad
+                val chevDist = outerR * 0.70f
+                val chevSize = 6.dp.toPx()
+
+                fun drawDirChevron(dirX: Float, dirY: Float, intensity: Float) {
+                    val alpha = (0.14f + intensity * 0.78f).coerceIn(0.14f, 0.92f)
+                    val cx = center.x + dirX * chevDist
+                    val cy = center.y + dirY * chevDist
+                    val px = -dirY
+                    val py = dirX
+                    chevronPath.reset()
+                    chevronPath.moveTo(cx + dirX * chevSize, cy + dirY * chevSize)
+                    chevronPath.lineTo(cx - dirX * chevSize * 0.4f + px * chevSize, cy - dirY * chevSize * 0.4f + py * chevSize)
+                    chevronPath.lineTo(cx - dirX * chevSize * 0.4f - px * chevSize, cy - dirY * chevSize * 0.4f - py * chevSize)
+                    chevronPath.close()
+                    drawPath(path = chevronPath, color = accentColor.copy(alpha = alpha))
+                }
+
+                drawDirChevron(0f, -1f, norm.y.coerceAtLeast(0f))
+                drawDirChevron(0f, 1f, (-norm.y).coerceAtLeast(0f))
+                drawDirChevron(-1f, 0f, (-norm.x).coerceAtLeast(0f))
+                drawDirChevron(1f, 0f, norm.x.coerceAtLeast(0f))
+
                 // Deflection vector line from center to knob
                 val knobCenter = Offset(
-                    center.x + knobNormalized.x * maxTravel,
-                    center.y - knobNormalized.y * maxTravel
+                    center.x + norm.x * maxTravel,
+                    center.y - norm.y * maxTravel
                 )
-                if (isPressed) {
+                if (isPressed || abs(norm.x) > 0.02f || abs(norm.y) > 0.02f) {
                     drawLine(
-                        color = accentColor.copy(alpha = 0.65f),
+                        color = accentColor.copy(alpha = 0.72f),
                         start = center,
                         end = knobCenter,
-                        strokeWidth = 2.5.dp.toPx()
+                        strokeWidth = 2.8.dp.toPx(),
+                        cap = StrokeCap.Round
                     )
                 }
 
@@ -205,18 +255,18 @@ private fun VirtualStickPad(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            accentColor.copy(alpha = if (isPressed) 0.55f else 0.28f),
+                            accentColor.copy(alpha = if (isPressed) 0.62f else 0.28f),
                             Color.Transparent
                         ),
                         center = knobCenter,
-                        radius = knobR * 1.45f
+                        radius = knobR * 1.48f
                     ),
-                    radius = knobR * 1.45f,
+                    radius = knobR * 1.48f,
                     center = knobCenter
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF2B3D57), Color(0xFF0E1624)),
+                        colors = listOf(Color(0xFF2E4260), Color(0xFF0E1624)),
                         center = Offset(knobCenter.x - 4.dp.toPx(), knobCenter.y - 4.dp.toPx()),
                         radius = knobR
                     ),
@@ -227,11 +277,11 @@ private fun VirtualStickPad(
                     color = accentColor,
                     radius = knobR,
                     center = knobCenter,
-                    style = Stroke(width = 2.dp.toPx())
+                    style = Stroke(width = 2.1.dp.toPx())
                 )
                 drawCircle(
                     color = accentColor,
-                    radius = 4.dp.toPx(),
+                    radius = 4.2.dp.toPx(),
                     center = knobCenter
                 )
             }
@@ -241,33 +291,25 @@ private fun VirtualStickPad(
                 text = topLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondaryMuted,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp)
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
             )
             Text(
                 text = bottomLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondaryMuted,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 8.dp)
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
             )
             Text(
                 text = leftLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondaryMuted,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 6.dp)
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp)
             )
             Text(
                 text = rightLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondaryMuted,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 6.dp)
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)
             )
         }
 

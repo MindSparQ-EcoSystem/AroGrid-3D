@@ -6,6 +6,7 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
+import com.example.data.offline.OfflineDownloadProgress
 
 @Entity(tableName = "flight_missions")
 data class MissionEntity(
@@ -88,3 +89,55 @@ data class FlightLogEntity(
     val startLat: Double,
     val startLng: Double
 )
+
+/** Device/controller GPS history — stored on-device only, never synced. */
+@Entity(tableName = "mobile_track_points")
+data class MobileTrackPointEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float,
+    val altitudeMsl: Float? = null,
+    val speedMs: Float? = null,
+    val headingDeg: Float? = null,
+    val provider: String,
+    val recordedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "offline_regions")
+data class OfflineRegionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val maplibreRegionId: Long = -1L,
+    val name: String,
+    val styleUrl: String,
+    val styleLabel: String,
+    val minLat: Double,
+    val maxLat: Double,
+    val minLng: Double,
+    val maxLng: Double,
+    val minZoom: Int,
+    val maxZoom: Int,
+    val completedResources: Long = 0L,
+    val requiredResources: Long = 0L,
+    val sizeBytes: Long = 0L,
+    val demTilesDownloaded: Int = 0,
+    val demTilesTotal: Int = 0,
+    val status: String = "QUEUED", // QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val centerLat: Double get() = (minLat + maxLat) / 2.0
+    val centerLng: Double get() = (minLng + maxLng) / 2.0
+
+    val progressFraction: Float
+        get() = OfflineDownloadProgress.fraction(
+            completedResources = completedResources,
+            requiredResources = requiredResources,
+            demTilesDownloaded = demTilesDownloaded,
+            demTilesTotal = demTilesTotal,
+            completed = status == "COMPLETED"
+        )
+
+    fun contains(lat: Double, lng: Double): Boolean =
+        lat in minLat..maxLat && lng in minLng..maxLng
+}

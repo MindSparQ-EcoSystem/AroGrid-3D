@@ -17,10 +17,35 @@ enum class FlightState(val label: String, val isAirborne: Boolean) {
     LANDING("LANDING", true)
 }
 
-enum class CameraFollowMode(val label: String, val defaultTilt: Float) {
-    CHASE_3D("Chase 3D", 56f),
-    ORBIT_3D("Orbit 3D", 50f),
-    TOP_DOWN("Top-Down", 0f)
+enum class FlightSpeedMode(
+    val label: String,
+    val horizontalSpeedMs: Float,
+    val verticalSpeedMs: Float,
+    val maxTiltDeg: Float,
+    val yawRateDegPerSec: Float,
+    val accelGain: Float
+) {
+    CINE("CINE", 18f, 8f, 18f, 85f, 6.5f),
+    SPORT("SPORT", 48f, 18f, 28f, 120f, 9.0f),
+    TURBO("TURBO", 110f, 35f, 36f, 145f, 11.0f),
+    HYPER("HYPER", 220f, 55f, 42f, 165f, 13.0f)
+}
+
+enum class CameraFollowMode(
+    val label: String,
+    val shortLabel: String,
+    val defaultTilt: Float,
+    val defaultZoom: Float
+) {
+    CHASE_3D("Chase 3D", "CHASE", 60f, 16.7f),
+    FPV_COCKPIT("FPV Cockpit", "FPV", 60f, 17.3f),
+    ORBIT_3D("Orbit 3D", "ORBIT", 54f, 16.4f),
+    TOP_DOWN("Top-Down", "TOP", 0f, 16.3f),
+    /** Clean online live mode: follows the phone/controller fix with a calm 3D tilt. */
+    LIVE_3D("Live 3D", "LIVE", 58f, 17.2f),
+    MOBILE_FOLLOW_3D("Mobile Follow 3D", "MOBILE", 60f, 17f),
+    MOBILE_TOP_DOWN("Mobile 2D", "M-2D", 0f, 17f),
+    FREE_CAM("Free Cam", "FREE", 52f, 16.0f)
 }
 
 enum class MapStyleMode(
@@ -28,28 +53,28 @@ enum class MapStyleMode(
     val styleUrl: String?,
     val enableDemHillshade: Boolean
 ) {
-    MAPLIBRE_TERRAIN_DEM(
-        label = "DEM Terrain",
-        styleUrl = "https://tiles.openfreemap.org/styles/dark",
-        enableDemHillshade = true
-    ),
-    MAPLIBRE_DARK(
-        label = "OSM Dark",
-        styleUrl = "https://tiles.openfreemap.org/styles/dark",
+    SATELLITE_HYBRID_3D(
+        label = "Satellite 3D",
+        styleUrl = "asset://hybrid_satellite_3d.json",
         enableDemHillshade = false
     ),
     MAPLIBRE_LIBERTY(
-        label = "OSM Liberty",
+        label = "OpenFreeMap 3D",
         styleUrl = "https://tiles.openfreemap.org/styles/liberty",
+        enableDemHillshade = true
+    ),
+    MAPLIBRE_TERRAIN_DEM(
+        label = "OpenFreeMap Dark 3D",
+        styleUrl = "https://tiles.openfreemap.org/styles/dark",
         enableDemHillshade = true
     ),
     MAPLIBRE_BRIGHT(
         label = "OSM Bright",
         styleUrl = "https://tiles.openfreemap.org/styles/bright",
-        enableDemHillshade = false
+        enableDemHillshade = true
     ),
     OFFLINE_PACKAGE(
-        label = "Offline Local",
+        label = "Local Archive",
         styleUrl = null,
         enableDemHillshade = false
     )
@@ -75,13 +100,24 @@ data class JoystickInput(
     val throttle: Float = 0f, // Left Stick Y: -1 (descend) .. +1 (climb)
     val yaw: Float = 0f,      // Left Stick X: -1 (CCW) .. +1 (CW)
     val pitch: Float = 0f,    // Right Stick Y: -1 (backward) .. +1 (forward)
-    val roll: Float = 0f      // Right Stick X: -1 (left) .. +1 (right)
+    val roll: Float = 0f,     // Right Stick X: -1 (left) .. +1 (right)
+    val boostActive: Boolean = false
 ) {
     val hasManualDeflection: Boolean
-        get() = kotlin.math.abs(throttle) > 0.08f ||
-            kotlin.math.abs(yaw) > 0.08f ||
-            kotlin.math.abs(pitch) > 0.08f ||
-            kotlin.math.abs(roll) > 0.08f
+        get() = kotlin.math.abs(throttle) > 0.05f ||
+            kotlin.math.abs(yaw) > 0.05f ||
+            kotlin.math.abs(pitch) > 0.05f ||
+            kotlin.math.abs(roll) > 0.05f
+
+    companion object {
+        fun applyCurve(raw: Float, deadzone: Float = 0.04f, expo: Float = 0.12f): Float {
+            val absVal = kotlin.math.abs(raw)
+            if (absVal <= deadzone) return 0f
+            val norm = ((absVal - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
+            val curved = norm * (1f - expo) + (norm * norm * norm) * expo
+            return if (raw >= 0f) curved else -curved
+        }
+    }
 }
 
 data class WaypointDraft(
@@ -93,13 +129,112 @@ data class WaypointDraft(
     val hoverSeconds: Int = 2
 )
 
+/** Guided precision landing target used by the checkpoint house-landing game. */
+data class PrecisionLandingTarget(
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Float = 4f,
+    val approachAltitudeMeters: Float = 12f
+)
+
+data class AerialRingGate(
+    val index: Int,
+    val latitude: Double,
+    val longitude: Double,
+    val altitudeAgl: Float,
+    val headingDeg: Float,
+    val passed: Boolean = false
+)
+
+/** ------ Checkpoint / House-Landing / Pickup game system (free open source) ------ */
+
+enum class PickupType(val label: String, val points: Int, val color: String) {
+    GIFT("गिफ्ट / Gift", 150, "#FFD700"),      // gold
+    FRUIT("फलफूल / Fruit", 100, "#2ECC71"),   // emerald
+    ITEM("वस्तु / Item", 75, "#3498DB")        // azure
+}
+
+data class PickupItem(
+    val id: String,
+    val type: PickupType = PickupType.GIFT,
+    val latitude: Double,
+    val longitude: Double,
+    val label: String = "",
+    val collected: Boolean = false,
+    val collectedAtEpochMs: Long = 0L
+) {
+    val position: GeoPoint get() = GeoPoint(latitude, longitude)
+}
+
+enum class CheckpointStatus(val label: String) {
+    LOCKED("लक / Locked"),
+    ACTIVE("सक्रिय / Active"),
+    COMPLETED("पुगेको / Completed")
+}
+
+data class CheckpointHouse(
+    val id: String,
+    val latitude: Double,
+    val longitude: Double,
+    val label: String = "घर / House",
+    val hasPickup: Boolean = false,
+    val landingBonus: Int = 50
+)
+
+data class Checkpoint(
+    val id: String,
+    val latitude: Double,
+    val longitude: Double,
+    val name: String,
+    val radiusMeters: Float = 120f,
+    val status: CheckpointStatus = CheckpointStatus.LOCKED,
+    val houses: List<CheckpointHouse> = emptyList(),
+    val items: List<PickupItem> = emptyList(),
+    val enteredAtEpochMs: Long = 0L,
+    val completedAtEpochMs: Long = 0L,
+    val arrivalBonus: Int = 200,
+    /** Set when the drone is being guided down onto a specific house. */
+    val landingTargetHouseId: String? = null,
+    /** True while autopilot is descending onto the house pad. */
+    val precisionLandingActive: Boolean = false
+) {
+    val position: GeoPoint get() = GeoPoint(latitude, longitude)
+    val isActive: Boolean get() = status == CheckpointStatus.ACTIVE
+    val isCompleted: Boolean get() = status == CheckpointStatus.COMPLETED
+    val pickupCount: Int get() = items.count { it.collected }
+    val totalPickups: Int get() = items.size
+    val landingTargetHouse: CheckpointHouse?
+        get() = houses.firstOrNull { it.id == landingTargetHouseId }
+}
+
+/** Current checkpoint-game session state. */
+data class CheckpointGameState(
+    val isActive: Boolean = false,
+    val checkpoints: List<Checkpoint> = emptyList(),
+    val activeCheckpointIndex: Int = -1,
+    val collectedPickupIds: List<String> = emptyList(),
+    val score: Int = 0,
+    val landedHouseId: String? = null,        // house the drone is currently landed on
+    val landingsCompleted: Int = 0,
+    val pickupsCollected: Int = 0,
+    val checkpointsCompleted: Int = 0,
+    /** True while the guided landing is flying to / descending onto a house. */
+    val isPrecisionLanding: Boolean = false,
+    /** Stable id of the house being targeted, used for map/UI highlighting. */
+    val precisionLandingHouseId: String? = null
+) {
+    val activeCheckpoint: Checkpoint?
+        get() = checkpoints.getOrNull(activeCheckpointIndex)
+}
+
 data class FlightSettings(
-    val maxAltitudeMeters: Float = 120f,
-    val maxHorizontalSpeedMs: Float = 15f,
-    val maxVerticalSpeedMs: Float = 5.5f,
-    val geofenceRadiusMeters: Float = 900f,
-    val rthAltitudeMeters: Float = 45f,
-    val windSpeedMs: Float = 1.8f,
+    val speedMode: FlightSpeedMode = FlightSpeedMode.SPORT,
+    val maxAltitudeMeters: Float = 1500f,
+    val maxHorizontalSpeedMs: Float = 48f,
+    val maxVerticalSpeedMs: Float = 18f,
+    val geofenceRadiusMeters: Float = 15000f,
+    val rthAltitudeMeters: Float = 65f,
+    val windSpeedMs: Float = 0.5f,
     val windDirectionDeg: Float = 245f,
     val terrainFollowingEnabled: Boolean = true,
     val terrainExaggeration: Float = 1.6f,
@@ -134,7 +269,9 @@ data class DroneTelemetry(
     val activeWaypointHoverRemaining: Float = 0f,
     val geofenceWarning: Boolean = false,
     val terrainClearanceWarning: Boolean = false,
+    val outsideOfflineBoundsWarning: Boolean = false,
     val lowBatteryRthTriggered: Boolean = false,
+    val armingProgress: Float = 0f,
     val flightDurationSeconds: Float = 0f,
     val sessionMaxAltitudeMeters: Float = 0f,
     val sessionMaxSpeedMs: Float = 0f,
@@ -144,9 +281,9 @@ data class DroneTelemetry(
     val homePosition: GeoPoint get() = GeoPoint(homeLatitude, homeLongitude)
 
     companion object {
-        // Default Nepal Sector: Butwal & Chure Foothills (easy to switch to Dang, Kathmandu, Pokhara!)
-        const val DEFAULT_HOME_LAT = 27.7006
-        const val DEFAULT_HOME_LNG = 83.4483
+        // Default Nepal Sector: Butwal Traffic Chowk / City Core & Chure Foothills
+        const val DEFAULT_HOME_LAT = 27.6998
+        const val DEFAULT_HOME_LNG = 83.4652
     }
 }
 
