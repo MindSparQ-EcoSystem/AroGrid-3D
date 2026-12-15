@@ -70,6 +70,27 @@ class GameSessionEngine(
         _state.value = initialState()
     }
 
+    /** Restore a previously saved session (e.g. from Room). Keeps world definition authoritative. */
+    fun restore(saved: GameSessionState) {
+        clock.reset()
+        val safeIndex = saved.checkpointIndex.coerceIn(0, world.checkpoints.size)
+        val restored = saved.copy(
+            worldId = world.id,
+            seed = world.seed,
+            checkpointIndex = safeIndex,
+            collectedIds = saved.collectedIds.filter { id -> world.collectibles.any { it.id == id } }.toSet(),
+            completedCheckpointIds = saved.completedCheckpointIds.filter { id -> world.checkpoints.any { it.id == id } }.toSet(),
+            enemies = world.enemies.map { def ->
+                saved.enemies.firstOrNull { it.id == def.id } ?: com.mindsparq.agame.model.EnemyRuntimeState(def.id, def.position)
+            },
+            status = when (saved.status) {
+                GameState.VICTORY, GameState.DEFEAT, GameState.PAUSED, GameState.MENU, GameState.RUNNING -> saved.status
+            }
+        )
+        _state.value = restored
+    }
+
+
     fun pause() {
         if (_state.value.status != GameState.RUNNING) return
         clock.reset()

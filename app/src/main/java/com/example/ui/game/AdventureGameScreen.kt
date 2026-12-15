@@ -106,6 +106,14 @@ fun AdventureGameScreen(
                 drawCircle(color = color, radius = if (isCurrent) 8f else 5f, center = center)
             }
 
+            // enemies
+            session.enemies.forEach { enemy ->
+                val e = Offset(mapX(enemy.position.xMeters), mapY(enemy.position.yMeters))
+                val color = if (enemy.defeated) TextSecondaryMuted.copy(alpha = 0.35f) else Color(0xFFFF6E6E)
+                drawCircle(color = color.copy(alpha = 0.18f), radius = 14f, center = e)
+                drawCircle(color = color, radius = 7f, center = e)
+            }
+
             world.collectibles.forEach { item ->
                 if (item.id in session.collectedIds) return@forEach
                 val c = Offset(mapX(item.position.xMeters), mapY(item.position.yMeters))

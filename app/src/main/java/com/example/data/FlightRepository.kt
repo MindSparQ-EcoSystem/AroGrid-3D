@@ -81,4 +81,9 @@ class FlightRepository(private val dao: DroneDao) {
     suspend fun insertMobileTrackPoint(point: MobileTrackPointEntity) = dao.insertMobileTrackPoint(point)
 
     suspend fun clearMobileTrackPoints() = dao.clearMobileTrackPoints()
+
+    // Adventure save
+    suspend fun getAdventureSave(worldId: String) = dao.getAdventureSave(worldId)
+    suspend fun upsertAdventureSave(save: AdventureSaveEntity) = dao.upsertAdventureSave(save)
+    suspend fun deleteAdventureSave(worldId: String) = dao.deleteAdventureSave(worldId)
 }

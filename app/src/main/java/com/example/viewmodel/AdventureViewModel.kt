@@ -1,13 +1,18 @@
 package com.example.viewmodel
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AdventureSaveEntity
+import com.example.data.AeroGridDatabase
+import com.example.data.FlightRepository
 import com.mindsparq.agame.core.GameEvent
 import com.mindsparq.agame.core.GameSessionEngine
 import com.mindsparq.agame.core.GameState
 import com.mindsparq.agame.model.GameCheckpointType
 import com.mindsparq.agame.model.GameSessionState
 import com.mindsparq.agame.model.GameVec2
+import com.mindsparq.agame.model.PlayerSnapshot
 import com.mindsparq.agame.world.TrainingValleyWorld
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -18,9 +23,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 data class AdventureUiState(
     val session: GameSessionState = GameSessionState(worldId = "", seed = 0L),
@@ -37,9 +40,10 @@ data class AdventureUiState(
  * App-layer adapter for the pure Kotlin Adventure core.
  * No GPS, no MapLibre, no drone simulator/flight-controller APIs.
  */
-class AdventureViewModel : ViewModel() {
+class AdventureViewModel(application: Application) : AndroidViewModel(application) {
     private val world = TrainingValleyWorld.build(TrainingValleyWorld.DEFAULT_SEED)
     private val engine = GameSessionEngine(world)
+    private val repository = FlightRepository(AeroGridDatabase.getInstance(application).droneDao())
 
     private val _uiState = MutableStateFlow(
         AdventureUiState(
@@ -52,6 +56,7 @@ class AdventureViewModel : ViewModel() {
     val uiState: StateFlow<AdventureUiState> = _uiState.asStateFlow()
 
     private var tickerJob: Job? = null
+    private var lastSaveMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -62,6 +67,7 @@ class AdventureViewModel : ViewModel() {
                     totalCollectibles = world.collectibles.size,
                     currentObjective = objectiveFor(session)
                 )
+                maybeAutosave(session)
             }
         }
         viewModelScope.launch {
@@ -79,8 +85,12 @@ class AdventureViewModel : ViewModel() {
                     is GameEvent.Tick -> return@collectLatest
                 }
                 _uiState.value = _uiState.value.copy(statusMessage = message)
+                if (event is GameEvent.LevelCompleted || event is GameEvent.LevelFailed || event is GameEvent.Paused) {
+                    saveNow(engine.state.value)
+                }
             }
         }
+        loadSavedGame()
     }
 
     fun startOrRestart() {
@@ -113,6 +123,68 @@ class AdventureViewModel : ViewModel() {
             controlY = 0f,
             statusMessage = "Reset. Press Start to play."
         )
+        viewModelScope.launch { repository.deleteAdventureSave(world.id) }
+    }
+
+    fun saveNow() {
+        saveNow(engine.state.value)
+    }
+
+    private fun maybeAutosave(session: GameSessionState) {
+        if (session.status != GameState.RUNNING) return
+        val now = System.currentTimeMillis()
+        if (now - lastSaveMs < 3000L) return
+        lastSaveMs = now
+        saveNow(session)
+    }
+
+    private fun saveNow(session: GameSessionState) {
+        if (session.worldId.isBlank()) return
+        val entity = AdventureSaveEntity(
+            worldId = session.worldId,
+            seed = session.seed,
+            status = session.status.name,
+            playerX = session.player.position.xMeters,
+            playerY = session.player.position.yMeters,
+            playerSpeedMps = session.player.speedMps,
+            playerHeadingDeg = session.player.headingDeg,
+            checkpointIndex = session.checkpointIndex,
+            completedCheckpointIdsCsv = session.completedCheckpointIds.joinToString(","),
+            completedTaskIdsCsv = session.completedTaskIds.joinToString(","),
+            collectedIdsCsv = session.collectedIds.joinToString(","),
+            score = session.score,
+            lives = session.lives,
+            elapsedMs = session.elapsedMs,
+            tickCount = session.tickCount
+        )
+        viewModelScope.launch { runCatching { repository.upsertAdventureSave(entity) } }
+    }
+
+    private fun loadSavedGame() {
+        viewModelScope.launch {
+            val save = runCatching { repository.getAdventureSave(world.id) }.getOrNull() ?: return@launch
+            val status = runCatching { GameState.valueOf(save.status) }.getOrDefault(GameState.MENU)
+            val safeStatus = if (status == GameState.RUNNING) GameState.PAUSED else status
+            val restored = GameSessionState(
+                worldId = save.worldId,
+                seed = save.seed,
+                status = safeStatus,
+                player = PlayerSnapshot(position = GameVec2(save.playerX, save.playerY), speedMps = save.playerSpeedMps, headingDeg = save.playerHeadingDeg),
+                checkpointIndex = save.checkpointIndex,
+                completedCheckpointIds = save.completedCheckpointIdsCsv.split(',').filter { it.isNotBlank() }.toSet(),
+                completedTaskIds = save.completedTaskIdsCsv.split(',').filter { it.isNotBlank() }.toSet(),
+                collectedIds = save.collectedIdsCsv.split(',').filter { it.isNotBlank() }.toSet(),
+                enemies = emptyList(),
+                score = save.score,
+                lives = save.lives,
+                elapsedMs = save.elapsedMs,
+                tickCount = save.tickCount
+            )
+            engine.restore(restored)
+            _uiState.value = _uiState.value.copy(
+                statusMessage = if (safeStatus == GameState.PAUSED) "Loaded saved progress. Resume when ready." else "Loaded saved progress."
+            )
+        }
     }
 
     fun setControl(x: Float, y: Float) {
