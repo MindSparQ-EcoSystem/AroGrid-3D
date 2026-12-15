@@ -1,0 +1,204 @@
+package com.example.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.mindsparq.agame.core.GameEvent
+import com.mindsparq.agame.core.GameSessionEngine
+import com.mindsparq.agame.core.GameState
+import com.mindsparq.agame.model.GameCheckpointType
+import com.mindsparq.agame.model.GameSessionState
+import com.mindsparq.agame.model.GameVec2
+import com.mindsparq.agame.world.TrainingValleyWorld
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+data class AdventureUiState(
+    val session: GameSessionState = GameSessionState(worldId = "", seed = 0L),
+    val worldName: String = "Training Valley",
+    val statusMessage: String = "Ready. Start the mission to begin.",
+    val controlX: Float = 0f,
+    val controlY: Float = 0f,
+    val visibleCollectibles: Int = 0,
+    val totalCollectibles: Int = 0,
+    val currentObjective: String = "Press Start"
+)
+
+/**
+ * App-layer adapter for the pure Kotlin Adventure core.
+ * No GPS, no MapLibre, no drone simulator/flight-controller APIs.
+ */
+class AdventureViewModel : ViewModel() {
+    private val world = TrainingValleyWorld.build(TrainingValleyWorld.DEFAULT_SEED)
+    private val engine = GameSessionEngine(world)
+
+    private val _uiState = MutableStateFlow(
+        AdventureUiState(
+            session = engine.state.value,
+            visibleCollectibles = world.collectibles.size,
+            totalCollectibles = world.collectibles.size,
+            currentObjective = objectiveFor(engine.state.value)
+        )
+    )
+    val uiState: StateFlow<AdventureUiState> = _uiState.asStateFlow()
+
+    private var tickerJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            engine.state.collectLatest { session ->
+                _uiState.value = _uiState.value.copy(
+                    session = session,
+                    visibleCollectibles = world.collectibles.count { it.id !in session.collectedIds },
+                    totalCollectibles = world.collectibles.size,
+                    currentObjective = objectiveFor(session)
+                )
+            }
+        }
+        viewModelScope.launch {
+            engine.events.collectLatest { event ->
+                val message = when (event) {
+                    is GameEvent.SessionStarted -> "Mission started: Training Valley"
+                    is GameEvent.Paused -> "Paused"
+                    is GameEvent.Resumed -> "Resumed"
+                    is GameEvent.CheckpointReached -> "Checkpoint complete (+${event.scoreAwarded})"
+                    is GameEvent.CollectiblePickedUp -> "Collected item (+${event.scoreAwarded})"
+                    is GameEvent.TaskMarkedComplete -> "Task complete: ${event.taskId}"
+                    is GameEvent.LivesChanged -> "Lives: ${event.lives}"
+                    is GameEvent.LevelCompleted -> "Level complete! Score ${event.score}"
+                    is GameEvent.LevelFailed -> "Mission failed: ${event.reason}"
+                    is GameEvent.Tick -> return@collectLatest
+                }
+                _uiState.value = _uiState.value.copy(statusMessage = message)
+            }
+        }
+    }
+
+    fun startOrRestart() {
+        engine.start()
+        ensureTicker()
+    }
+
+    fun pause() {
+        engine.pause()
+    }
+
+    fun resume() {
+        engine.resume()
+        ensureTicker()
+    }
+
+    fun togglePause() {
+        when (_uiState.value.session.status) {
+            GameState.RUNNING -> pause()
+            GameState.PAUSED -> resume()
+            else -> startOrRestart()
+        }
+    }
+
+    fun reset() {
+        stopTicker()
+        engine.reset()
+        _uiState.value = _uiState.value.copy(
+            controlX = 0f,
+            controlY = 0f,
+            statusMessage = "Reset. Press Start to play."
+        )
+    }
+
+    fun setControl(x: Float, y: Float) {
+        _uiState.value = _uiState.value.copy(
+            controlX = x.coerceIn(-1f, 1f),
+            controlY = y.coerceIn(-1f, 1f)
+        )
+    }
+
+    fun completeCurrentTask() {
+        val checkpoint = world.checkpoints.getOrNull(_uiState.value.session.checkpointIndex) ?: return
+        val taskId = checkpoint.taskId ?: return
+        engine.completeTask(taskId)
+    }
+
+    private fun ensureTicker() {
+        if (tickerJob?.isActive == true) return
+        tickerJob = viewModelScope.launch {
+            var last = System.nanoTime()
+            while (isActive) {
+                delay(16L)
+                val now = System.nanoTime()
+                val dtMs = ((now - last) / 1_000_000L).coerceAtLeast(1L)
+                last = now
+                val session = engine.state.value
+                if (session.status != GameState.RUNNING) continue
+
+                val inputX = _uiState.value.controlX
+                val inputY = _uiState.value.controlY
+                val magnitude = hypot(inputX.toDouble(), inputY.toDouble()).toFloat().coerceAtMost(1f)
+                val maxSpeed = 18f
+                val speed = maxSpeed * magnitude
+                val heading = if (magnitude > 0.02f) {
+                    ((Math.toDegrees(atan2(inputX.toDouble(), inputY.toDouble())) + 360.0) % 360.0).toFloat()
+                } else {
+                    session.player.headingDeg
+                }
+
+                val dtSec = dtMs / 1000f
+                val nextX = (session.player.position.xMeters + inputX * speed * dtSec)
+                    .coerceIn(-world.boundsMeters, world.boundsMeters)
+                val nextY = (session.player.position.yMeters + inputY * speed * dtSec)
+                    .coerceIn(-world.boundsMeters, world.boundsMeters)
+
+                engine.updatePlayer(GameVec2(nextX, nextY), speed, heading)
+                engine.tick(dtMs)
+            }
+        }
+    }
+
+    private fun stopTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
+    }
+
+    private fun objectiveFor(session: GameSessionState): String {
+        return when (session.status) {
+            GameState.MENU -> "Press Start to enter Training Valley"
+            GameState.PAUSED -> "Paused"
+            GameState.VICTORY -> "All checkpoints complete"
+            GameState.DEFEAT -> "Mission failed - restart"
+            GameState.RUNNING -> {
+                val checkpoint = world.checkpoints.getOrNull(session.checkpointIndex)
+                    ?: return "Fly to finish"
+                when (checkpoint.type) {
+                    GameCheckpointType.LANDING -> "Land gently at ${checkpoint.name} (<= ${checkpoint.maxSpeedMps} m/s)"
+                    GameCheckpointType.TASK -> {
+                        val taskId = checkpoint.taskId
+                        if (taskId != null && taskId !in session.completedTaskIds) {
+                            "Reach ${checkpoint.name} and complete task: $taskId"
+                        } else {
+                            "Fly into ${checkpoint.name}"
+                        }
+                    }
+                    GameCheckpointType.COLLECTION -> "Collect required items then reach ${checkpoint.name}"
+                    GameCheckpointType.REPAIR -> "Reach ${checkpoint.name} for repair"
+                    else -> "Fly to ${checkpoint.name}"
+                }
+            }
+        }
+    }
+
+    fun world() = world
+
+    override fun onCleared() {
+        stopTicker()
+        super.onCleared()
+    }
+}

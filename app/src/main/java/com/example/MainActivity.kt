@@ -44,9 +44,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,6 +70,7 @@ import com.example.ui.hud.SafetyAndStatusBanners
 import com.example.ui.hud.TopTelemetryHudBar
 import com.example.ui.hud.WaypointPlanningBar
 import com.example.ui.map.OpenSourceDroneMapViewport
+import com.example.ui.game.AdventureGameScreen
 import com.example.ui.sheets.AboutMindSparqSheet
 import com.example.ui.sheets.FlightSettingsSheet
 import com.example.ui.sheets.MissionsAndLogsSheet
@@ -100,10 +105,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class AppMode { SIMULATION, ADVENTURE }
+
 @Composable
 fun AeroGridCockpitScreen(
     viewModel: FlightViewModel = viewModel()
 ) {
+    var appMode by rememberSaveable { mutableStateOf(AppMode.SIMULATION) }
+    if (appMode == AppMode.ADVENTURE) {
+        AdventureGameScreen(onExit = { appMode = AppMode.SIMULATION })
+        return
+    }
     val context = LocalContext.current
     val hudTelemetry by viewModel.hudTelemetry.collectAsStateWithLifecycle()
     val mapTrail by viewModel.mapTrail.collectAsStateWithLifecycle()
@@ -313,6 +325,25 @@ fun AeroGridCockpitScreen(
                     end = 84.dp
                 )
         )
+
+        // Adventure mode entry (separate from drone simulation)
+        Surface(
+            color = HudSurfaceGlass.copy(alpha = 0.9f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CautionAmber.copy(alpha = 0.8f)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 8.dp, end = 84.dp)
+        ) {
+            OutlinedButton(
+                onClick = { appMode = AppMode.ADVENTURE },
+                border = BorderStroke(0.dp, Color.Transparent),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Text("ADVENTURE", color = CautionAmber, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
 
         // 5. Right Tactical Action Rail
         RightFlightActionRail(
