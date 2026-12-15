@@ -175,7 +175,11 @@ fun AdventureGameScreen(
             }
 
             val pBase = project(session.player.position.xMeters, session.player.position.yMeters, 0f)
-            val pTop = project(session.player.position.xMeters, session.player.position.yMeters, 18f)
+            val pTop = project(
+                session.player.position.xMeters,
+                session.player.position.yMeters,
+                session.player.altitudeMeters + 18f
+            )
             if (pBase != null && pTop != null) {
                 drawCircle(color = AviationCyan.copy(alpha = 0.18f), radius = 20f, center = pBase)
                 drawLine(AviationCyan, pBase, pTop, strokeWidth = 3f)
@@ -217,6 +221,7 @@ fun AdventureGameScreen(
                 StatChip("Score", session.score.toString(), TelemetryEmerald)
                 StatChip("Lives", session.lives.toString(), if (session.lives <= 1) Color(0xFFFF8A80) else AviationCyan)
                 StatChip("CP", "${session.completedCheckpointIds.size}/${world.checkpoints.size}", CautionAmber)
+                StatChip("Alt", "${"%.1f".format(session.player.altitudeMeters)}m", AviationCyan)
             }
 
             Spacer(Modifier.height(8.dp))
@@ -224,6 +229,14 @@ fun AdventureGameScreen(
                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Text(ui.currentObjective, color = TextPrimaryLight, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     Text(ui.statusMessage, color = TextSecondaryMuted, style = MaterialTheme.typography.bodySmall)
+                    ui.landingGuidance?.let { guidance ->
+                        Text("LANDING: $guidance", color = CautionAmber, style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "Alt ${"%.1f".format(session.player.altitudeMeters)}m • V/S ${"%.1f".format(session.player.verticalSpeedMps)}m/s",
+                            color = AviationCyan,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                     val cp = currentCheckpoint
                     if (cp != null) {
                         val guidance = when (cp.type) {
@@ -247,6 +260,10 @@ fun AdventureGameScreen(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
                 AdventureJoystick(onMove = { x, y -> viewModel.setControl(x, y) }, modifier = Modifier.size(150.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("ALT", color = TextSecondaryMuted, style = MaterialTheme.typography.labelSmall)
+                    AdventureJoystick(onMove = { _, y -> viewModel.setThrottle(y) }, modifier = Modifier.size(110.dp))
+                }
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val isRunning = session.status == GameState.RUNNING
                     val isPaused = session.status == GameState.PAUSED

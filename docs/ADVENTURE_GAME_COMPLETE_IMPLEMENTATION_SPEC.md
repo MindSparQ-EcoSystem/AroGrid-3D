@@ -39,19 +39,21 @@ Core experience:
 - **Tests:**
   - `game/src/test/.../GameSessionEngineTest.kt` covers checkpoints, landing speed rule, task gate, collectibles, lives/defeat, enemy collision, projectile defeat.
   - `app/src/test/.../AdventureModeUiTest.kt` Robolectric Compose smoke test for Adventure screen.
+  - `app/src/test/.../AdventureMigrationTest.kt` verifies migration `4 -> 5` preserves legacy data.
   - `:game:checkAdventureBoundary` passes.
 
 ### Partial / Prototype
 
 - 3D is a **3D-projected Canvas prototype**, not a full 3D engine/model pipeline.
-- Landing is currently **speed + radius gate** (not full approach/align/hover/descend/touchdown physics/state machine).
+- Landing uses a pure `LandingSequence` state machine (approach/align/hover/descend/touchdown/landed) with radius + horizontal speed + vertical speed + altitude validation.
+- 3-axis flight uses pure `FlightPhysics` with smoothed acceleration/deceleration and world/altitude clamps.
 - Combat is basic (projectile + collision), not full combat/AI/boss.
 - HUD is simplified but still prototype-level; no full pause/settings/garage/mission-select flow.
 - Save stores core session fields but not full power-up/enemy runtime nuances beyond restore-safe defaults.
 
 ### Missing (planned)
 
-- Real landing state machine and vertical altitude control.
+- ~~Real landing state machine and vertical altitude control.~~ Implemented in `game/physics`.
 - Context-aware minimal HUD with pause menu/settings/restart/exit structure.
 - Full mission system (task types validated by gameplay actions, not only button press).
 - Collectible/power-up managers with timed effects (boost/shield/magnet/repair).
@@ -71,7 +73,7 @@ game/ (pure Kotlin)
   core/             session/rules/tick/events
   model/            world/checkpoint/collectible/enemy/player/projectile/save models
   world/            level definitions (seeded)
-  physics/          movement/landing (next)
+  physics/          FlightPhysics + LandingSequence (pure, no Android deps)
   checkpoint/      checkpoint evaluators (next)
   collectible/      pickup/powerup managers (next)
   mission/          mission objectives (next)
@@ -93,26 +95,26 @@ Rules:
 - [x] Remove tracked `game/build` artifacts from git; keep `game/build/` ignored.
 - [x] Replace destructive DB migration with explicit `MIGRATION_4_5` for `adventure_saves`.
 - [x] Keep boundary check (`:game:checkAdventureBoundary`).
-- [ ] Add migration/unit tests for DB migration safety (instrumented or Robolectric Room migration test).
-- [ ] Update old phase docs to match actual code.
+- [x] Add migration/unit tests for DB migration safety (Robolectric `AdventureMigrationTest`).
+- [x] Update old phase docs to match actual code.
 
 ### Phase B — Professional UI/UX
 - [x] Context-aware controls started (Fire shown only when relevant; guidance text by checkpoint type).
-- [ ] Minimal HUD (top status + objective; bottom joystick + max 2-3 contextual actions).
+- [x] Minimal HUD (top status + objective; bottom joystick + max 2-3 contextual actions).
 - [ ] Pause menu (Resume/Restart/Settings/Exit).
 - [ ] Victory/Defeat screens with rewards summary.
 - [ ] Responsive portrait/landscape + 44dp touch targets/accessibility pass.
 
 ### Phase C — Drone Movement & Physics
-- [ ] 3-axis control (XY + altitude), smooth accel/decel/inertia.
-- [ ] Hover stabilization / brake.
-- [ ] Camera follow polish; frame-rate independent movement.
+- [x] 3-axis control (XY + altitude), smooth accel/decel/inertia.
+- [x] Hover stabilization / brake (smoothed neutral input coasts to a stop).
+- [x] Frame-rate independent movement; [ ] camera follow polish.
 
 ### Phase D — Checkpoint & Landing
 - [x] Ordered checkpoint trigger rules in core.
-- [ ] Real landing flow: APPROACH -> ALIGN -> HOVER -> DESCEND -> TOUCHDOWN -> LANDED.
-- [ ] Landing validation: radius + horizontal speed + vertical speed + altitude.
-- [ ] Landing guidance UI.
+- [x] Real landing flow: APPROACH -> ALIGN -> HOVER -> DESCEND -> TOUCHDOWN -> LANDED.
+- [x] Landing validation: radius + horizontal speed + vertical speed + altitude.
+- [x] Landing guidance UI (phase, altitude, vertical speed).
 
 ### Phase E — Collectibles & Rewards
 - [x] Basic collectible pickup/score (one-time).
@@ -160,8 +162,8 @@ Alpha is done when one level is fully playable end-to-end:
 
 ## 7. Immediate Next Implementation Steps
 
-1. Add altitude (`z`) + vertical control + landing state machine in `:game` (with tests).
-2. Update ViewModel/UI for altitude/landing guidance and context-aware actions.
-3. Add Room migration test for `4->5`.
-4. Run full tests + install/smoke on device.
-5. Open PR from `feature/adventure-phase-a`.
+1. [x] Add altitude (`z`) + vertical control + landing state machine in `:game` (with tests).
+2. [x] Update ViewModel/UI for altitude/landing guidance and context-aware actions.
+3. [x] Add Room migration test for `4->5`.
+4. [x] Run full JVM/Robolectric tests + debug APK build. [ ] Install/smoke on device.
+5. [ ] Open PR from `feature/adventure-phase-a` after review.

@@ -7,8 +7,10 @@ import com.mindsparq.agame.model.EnemyRuntimeState
 import com.mindsparq.agame.model.GameSessionState
 import com.mindsparq.agame.model.GameVec2
 import com.mindsparq.agame.model.GameWorld
+import com.mindsparq.agame.model.LandingPhase
 import com.mindsparq.agame.model.PlayerSnapshot
 import com.mindsparq.agame.model.ProjectileState
+import com.mindsparq.agame.physics.LandingSequence
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -108,11 +110,29 @@ class GameSessionEngine(
         emit(GameEvent.Resumed)
     }
 
-    fun updatePlayer(position: GameVec2, speedMps: Float, headingDeg: Float = _state.value.player.headingDeg) {
+    fun updatePlayer(
+        position: GameVec2,
+        speedMps: Float,
+        headingDeg: Float = _state.value.player.headingDeg,
+        altitudeMeters: Float = _state.value.player.altitudeMeters,
+        verticalSpeedMps: Float = _state.value.player.verticalSpeedMps,
+        landingPhase: LandingPhase = _state.value.player.landingPhase
+    ) {
         if (_state.value.status != GameState.RUNNING) return
-        _state.value = _state.value.copy(
-            player = PlayerSnapshot(position, speedMps.coerceAtLeast(0f), headingDeg)
+        val candidate = PlayerSnapshot(
+            position = position,
+            altitudeMeters = altitudeMeters.coerceAtLeast(0f),
+            verticalSpeedMps = verticalSpeedMps,
+            speedMps = speedMps.coerceAtLeast(0f),
+            headingDeg = headingDeg,
+            landingPhase = landingPhase
         )
+        // The engine owns landing state; the adapter's phase hint is ignored.
+        val authoritativePhase = currentCheckpoint()
+            ?.takeIf { it.type == GameCheckpointType.LANDING }
+            ?.let { LandingSequence.evaluate(it, candidate) }
+            ?: LandingPhase.NONE
+        _state.value = _state.value.copy(player = candidate.copy(landingPhase = authoritativePhase))
         evaluateProximity()
     }
 
@@ -293,7 +313,7 @@ class GameSessionEngine(
 
         when (checkpoint.type) {
             GameCheckpointType.LANDING -> {
-                if (current.player.speedMps > checkpoint.maxSpeedMps) return
+                if (!LandingSequence.canLand(checkpoint, current.player)) return
             }
             GameCheckpointType.TASK, GameCheckpointType.COMBAT -> {
                 val taskId = checkpoint.taskId

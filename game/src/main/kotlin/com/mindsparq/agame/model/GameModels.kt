@@ -85,10 +85,15 @@ data class GameCollectible(
     val score: Int = 100
 )
 
+enum class LandingPhase { NONE, APPROACH, ALIGN, HOVER, DESCEND, TOUCHDOWN, LANDED, FAILED }
+
 data class PlayerSnapshot(
     val position: GameVec2 = GameVec2(0f, 0f),
+    val altitudeMeters: Float = 0f,
+    val verticalSpeedMps: Float = 0f,
     val speedMps: Float = 0f,
-    val headingDeg: Float = 0f
+    val headingDeg: Float = 0f,
+    val landingPhase: LandingPhase = LandingPhase.NONE
 )
 
 /** Pure data definition for one level. No map, GPS, or hardware references. */

@@ -39,7 +39,7 @@ class GameSessionEngineTest {
     }
 
     @Test
-    fun `landing checkpoint requires speed below limit`() {
+    fun `landing checkpoint requires speed altitude and vertical speed`() {
         val pad = GameCheckpoint(
             id = "pad",
             name = "Landing Pad",
@@ -52,11 +52,18 @@ class GameSessionEngineTest {
         val engine = GameSessionEngine(world(pad))
 
         engine.start()
-        engine.updatePlayer(GameVec2(0f, 0f), 9f)
+        // too fast horizontally
+        engine.updatePlayer(GameVec2(0f, 0f), speedMps = 9f, altitudeMeters = 0f, verticalSpeedMps = 0f)
         engine.tick(16L)
         assertEquals(0, engine.state.value.checkpointIndex)
 
-        engine.updatePlayer(GameVec2(0f, 0f), 1.5f)
+        // slow but still in air
+        engine.updatePlayer(GameVec2(0f, 0f), speedMps = 1.0f, altitudeMeters = 10f, verticalSpeedMps = -0.2f)
+        engine.tick(16L)
+        assertEquals(0, engine.state.value.checkpointIndex)
+
+        // safe touchdown
+        engine.updatePlayer(GameVec2(0f, 0f), speedMps = 1.0f, altitudeMeters = 1.0f, verticalSpeedMps = -0.3f)
         engine.tick(16L)
         assertEquals(1, engine.state.value.checkpointIndex)
         assertEquals(GameState.VICTORY, engine.state.value.status)

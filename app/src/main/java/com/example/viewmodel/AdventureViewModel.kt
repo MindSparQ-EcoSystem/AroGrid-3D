@@ -13,6 +13,9 @@ import com.mindsparq.agame.model.GameCheckpointType
 import com.mindsparq.agame.model.GameSessionState
 import com.mindsparq.agame.model.GameVec2
 import com.mindsparq.agame.model.PlayerSnapshot
+import com.mindsparq.agame.physics.FlightInput
+import com.mindsparq.agame.physics.FlightPhysics
+import com.mindsparq.agame.physics.LandingSequence
 import com.mindsparq.agame.world.TrainingValleyWorld
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,8 +25,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.atan2
-import kotlin.math.hypot
 
 data class AdventureUiState(
     val session: GameSessionState = GameSessionState(worldId = "", seed = 0L),
@@ -31,9 +32,11 @@ data class AdventureUiState(
     val statusMessage: String = "Ready. Start the mission to begin.",
     val controlX: Float = 0f,
     val controlY: Float = 0f,
+    val throttleY: Float = 0f, // -1 descend, +1 climb
     val visibleCollectibles: Int = 0,
     val totalCollectibles: Int = 0,
-    val currentObjective: String = "Press Start"
+    val currentObjective: String = "Press Start",
+    val landingGuidance: String? = null
 )
 
 /**
@@ -65,7 +68,8 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
                     session = session,
                     visibleCollectibles = world.collectibles.count { it.id !in session.collectedIds },
                     totalCollectibles = world.collectibles.size,
-                    currentObjective = objectiveFor(session)
+                    currentObjective = objectiveFor(session),
+                    landingGuidance = landingGuidanceFor(session)
                 )
                 maybeAutosave(session)
             }
@@ -94,6 +98,7 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun startOrRestart() {
+        _uiState.value = _uiState.value.copy(controlX = 0f, controlY = 0f, throttleY = 0f)
         engine.start()
         ensureTicker()
     }
@@ -121,6 +126,7 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.value = _uiState.value.copy(
             controlX = 0f,
             controlY = 0f,
+            throttleY = 0f,
             statusMessage = "Reset. Press Start to play."
         )
         viewModelScope.launch { repository.deleteAdventureSave(world.id) }
@@ -194,6 +200,10 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    fun setThrottle(y: Float) {
+        _uiState.value = _uiState.value.copy(throttleY = y.coerceIn(-1f, 1f))
+    }
+
     fun completeCurrentTask() {
         val checkpoint = world.checkpoints.getOrNull(_uiState.value.session.checkpointIndex) ?: return
         val taskId = checkpoint.taskId ?: return
@@ -216,24 +226,25 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
                 val session = engine.state.value
                 if (session.status != GameState.RUNNING) continue
 
-                val inputX = _uiState.value.controlX
-                val inputY = _uiState.value.controlY
-                val magnitude = hypot(inputX.toDouble(), inputY.toDouble()).toFloat().coerceAtMost(1f)
-                val maxSpeed = 18f
-                val speed = maxSpeed * magnitude
-                val heading = if (magnitude > 0.02f) {
-                    ((Math.toDegrees(atan2(inputX.toDouble(), inputY.toDouble())) + 360.0) % 360.0).toFloat()
-                } else {
-                    session.player.headingDeg
-                }
-
-                val dtSec = dtMs / 1000f
-                val nextX = (session.player.position.xMeters + inputX * speed * dtSec)
-                    .coerceIn(-world.boundsMeters, world.boundsMeters)
-                val nextY = (session.player.position.yMeters + inputY * speed * dtSec)
-                    .coerceIn(-world.boundsMeters, world.boundsMeters)
-
-                engine.updatePlayer(GameVec2(nextX, nextY), speed, heading)
+                val input = FlightInput(
+                    x = _uiState.value.controlX,
+                    y = _uiState.value.controlY,
+                    throttle = _uiState.value.throttleY
+                )
+                val moved = FlightPhysics.step(
+                    current = session.player,
+                    input = input,
+                    dtSec = dtMs / 1000f,
+                    boundsMeters = world.boundsMeters
+                )
+                engine.updatePlayer(
+                    position = moved.position,
+                    speedMps = moved.speedMps,
+                    headingDeg = moved.headingDeg,
+                    altitudeMeters = moved.altitudeMeters,
+                    verticalSpeedMps = moved.verticalSpeedMps,
+                    landingPhase = moved.landingPhase
+                )
                 engine.tick(dtMs)
             }
         }
@@ -242,6 +253,13 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
     private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
+    }
+
+    private fun landingGuidanceFor(session: GameSessionState): String? {
+        if (session.status != GameState.RUNNING) return null
+        val checkpoint = world.checkpoints.getOrNull(session.checkpointIndex) ?: return null
+        if (checkpoint.type != GameCheckpointType.LANDING) return null
+        return LandingSequence.guidance(checkpoint, session.player)
     }
 
     private fun objectiveFor(session: GameSessionState): String {
@@ -254,7 +272,7 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
                 val checkpoint = world.checkpoints.getOrNull(session.checkpointIndex)
                     ?: return "Fly to finish"
                 when (checkpoint.type) {
-                    GameCheckpointType.LANDING -> "Land gently at ${checkpoint.name} (<= ${checkpoint.maxSpeedMps} m/s)"
+                    GameCheckpointType.LANDING -> "Land gently at ${checkpoint.name} (<= ${checkpoint.maxSpeedMps} m/s, near ground)"
                     GameCheckpointType.TASK -> {
                         val taskId = checkpoint.taskId
                         if (taskId != null && taskId !in session.completedTaskIds) {
