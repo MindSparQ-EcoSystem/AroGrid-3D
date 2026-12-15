@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -52,6 +53,9 @@ interface DroneDao {
     @Query("DELETE FROM offline_map_packages WHERE id = :pkgId")
     suspend fun deleteOfflinePackageById(pkgId: Long)
 
+    @Query("DELETE FROM offline_map_packages WHERE isBuiltIn = 1")
+    suspend fun deleteBuiltinDemPackages()
+
     // Flight Logs
     @Query("SELECT * FROM flight_logs ORDER BY startedAt DESC")
     fun observeFlightLogs(): Flow<List<FlightLogEntity>>
@@ -61,4 +65,40 @@ interface DroneDao {
 
     @Query("DELETE FROM flight_logs WHERE id = :logId")
     suspend fun deleteFlightLogById(logId: Long)
+
+    // MapLibre Offline Downloaded Regions
+    @Query("SELECT * FROM offline_regions ORDER BY createdAt DESC")
+    fun observeOfflineRegions(): Flow<List<OfflineRegionEntity>>
+
+    @Query("SELECT * FROM offline_regions WHERE id = :regionId LIMIT 1")
+    suspend fun getOfflineRegionById(regionId: Long): OfflineRegionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOfflineRegion(region: OfflineRegionEntity): Long
+
+    @Update
+    suspend fun updateOfflineRegion(region: OfflineRegionEntity)
+
+    @Query("DELETE FROM offline_regions WHERE id = :regionId")
+    suspend fun deleteOfflineRegionById(regionId: Long)
+
+    // Device GPS track history (local-only)
+    @Query("SELECT * FROM mobile_track_points ORDER BY recordedAt DESC")
+    fun observeMobileTrackPoints(): Flow<List<MobileTrackPointEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMobileTrackPoint(point: MobileTrackPointEntity): Long
+
+    @Query("DELETE FROM mobile_track_points")
+    suspend fun clearMobileTrackPoints()
+
+    // Adventure game save (local only, separate from drone simulation)
+    @Query("SELECT * FROM adventure_saves WHERE worldId = :worldId LIMIT 1")
+    suspend fun getAdventureSave(worldId: String): AdventureSaveEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAdventureSave(save: AdventureSaveEntity)
+
+    @Query("DELETE FROM adventure_saves WHERE worldId = :worldId")
+    suspend fun deleteAdventureSave(worldId: String)
 }

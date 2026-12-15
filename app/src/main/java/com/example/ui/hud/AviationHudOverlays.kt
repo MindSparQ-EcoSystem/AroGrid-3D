@@ -18,24 +18,34 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FlightLand
 import androidx.compose.material.icons.filled.FlightTakeoff
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.TripOrigin
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
@@ -46,6 +56,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +74,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +85,8 @@ import com.example.data.TerrainProfileSample
 import com.example.engine.CameraFollowMode
 import com.example.engine.DroneTelemetry
 import com.example.engine.FlightState
+import com.example.engine.MapStyleMode
+import com.example.location.MobileGpsState
 import com.example.engine.GeodeticMath
 import com.example.engine.WaypointDraft
 import com.example.ui.theme.AlertRed
@@ -84,6 +103,8 @@ import com.example.ui.theme.TelemetryEmeraldContainer
 import com.example.ui.theme.TextPrimaryLight
 import com.example.ui.theme.TextSecondaryMuted
 import com.example.viewmodel.FlightUiState
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
 @Composable
@@ -169,9 +190,14 @@ fun TopTelemetryHudBar(
                             )
                             Text(
                                 text = when {
+                                    isOfflineRender && uiState.activeOfflineRegion != null ->
+                                        "OFFLINE · ${uiState.activeOfflineRegion.name.take(14).uppercase()}"
                                     isOfflineRender && uiState.activeOfflinePackage != null ->
                                         "OFFLINE · ${uiState.activeOfflinePackage.format}"
                                     isOfflineRender -> "OFFLINE · 3D DEM"
+                                    uiState.cameraMode == CameraFollowMode.LIVE_3D &&
+                                        (uiState.mapStyle == MapStyleMode.MAPLIBRE_TERRAIN_DEM ||
+                                            uiState.mapStyle == MapStyleMode.MAPLIBRE_LIBERTY) -> "OPENFREEMAP · LIVE 3D"
                                     else -> "MAPLIBRE · ${uiState.mapStyle.label.uppercase()}"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -275,6 +301,17 @@ fun CompassHeadingTape(
     homeBearingDeg: Float,
     modifier: Modifier = Modifier
 ) {
+    val densityPx = LocalDensity.current.density
+    val textPaint = remember(densityPx) {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#B6C8DF")
+            textSize = 9.5f * densityPx
+            textAlign = android.graphics.Paint.Align.CENTER
+            isAntiAlias = true
+            isFakeBoldText = true
+        }
+    }
+
     Surface(
         color = HudSurfaceGlass.copy(alpha = 0.78f),
         shape = RoundedCornerShape(10.dp),
@@ -284,14 +321,6 @@ fun CompassHeadingTape(
         Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
             val centerX = size.width / 2f
             val pxPerDeg = size.width / 120f
-
-            val textPaint = android.graphics.Paint().apply {
-                color = android.graphics.Color.parseColor("#B6C8DF")
-                textSize = 9.5f * density
-                textAlign = android.graphics.Paint.Align.CENTER
-                isAntiAlias = true
-                isFakeBoldText = true
-            }
 
             val baseDeg = ((headingDeg / 15f).roundToInt() * 15)
             for (offsetDeg in -75..75 step 15) {
@@ -389,25 +418,175 @@ fun AttitudeIndicatorBadge(
 }
 
 @Composable
+fun LeftCameraAndSpeedRail(
+    uiState: FlightUiState,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    onCyclePitch: () -> Unit,
+    onCycleSpeedMode: () -> Unit,
+    onToggleBoost: () -> Unit,
+    horizontal: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val speedColor = when (uiState.settings.speedMode.label) {
+        "HYPER" -> AlertRed
+        "TURBO" -> CautionAmber
+        "CINE" -> AviationCyan
+        else -> TelemetryEmerald
+    }
+    val boostColor = if (uiState.isBoostActive) CautionAmber else TextSecondaryMuted
+
+    val cameraSurface: @Composable () -> Unit = {
+        Surface(
+            color = HudSurfaceGlass,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, HudBorderSubtle)
+        ) {
+            if (horizontal) {
+                Row(
+                    modifier = Modifier.padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onZoomIn)
+                    ) { Icon(Icons.Default.Add, contentDescription = "Camera closer", tint = AviationCyan, modifier = Modifier.size(17.dp)) }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onZoomOut)
+                    ) { Icon(Icons.Default.Remove, contentDescription = "Camera farther", tint = AviationCyan, modifier = Modifier.size(17.dp)) }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .sizeIn(minWidth = 38.dp, minHeight = 32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CockpitObsidian.copy(alpha = 0.55f))
+                            .clickable(onClick = onCyclePitch)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text("${uiState.cameraPitchDeg.roundToInt()}°", style = MaterialTheme.typography.labelSmall, color = TextPrimaryLight, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onZoomIn)
+                    ) { Icon(Icons.Default.Add, contentDescription = "Camera closer", tint = AviationCyan, modifier = Modifier.size(18.dp)) }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onZoomOut)
+                    ) { Icon(Icons.Default.Remove, contentDescription = "Camera farther", tint = AviationCyan, modifier = Modifier.size(18.dp)) }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .sizeIn(minWidth = 42.dp, minHeight = 34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CockpitObsidian.copy(alpha = 0.55f))
+                            .clickable(onClick = onCyclePitch)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text("${uiState.cameraPitchDeg.roundToInt()}°", style = MaterialTheme.typography.labelSmall, color = TextPrimaryLight, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    val speedSurface: @Composable () -> Unit = {
+        Surface(
+            color = speedColor.copy(alpha = 0.16f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, speedColor.copy(alpha = 0.75f)),
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 42.dp)
+                .testTag("speed_mode_pill")
+                .clickable(onClick = onCycleSpeedMode)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Speed, contentDescription = "Flight speed mode", tint = speedColor, modifier = Modifier.size(15.dp))
+                Text(uiState.settings.speedMode.label, style = MaterialTheme.typography.labelSmall, color = speedColor, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    val boostSurface: @Composable () -> Unit = {
+        Surface(
+            color = if (uiState.isBoostActive) CautionAmber.copy(alpha = 0.28f) else HudSurfaceGlass,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, if (uiState.isBoostActive) CautionAmber else HudBorderSubtle),
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 42.dp)
+                .testTag("boost_mode_pill")
+                .clickable(onClick = onToggleBoost)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Bolt, contentDescription = "Toggle speed boost", tint = boostColor, modifier = Modifier.size(16.dp))
+                Text(if (uiState.isBoostActive) "BOOST" else "1.8x", style = MaterialTheme.typography.labelSmall, color = boostColor, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    if (horizontal) {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            cameraSurface()
+            speedSurface()
+            boostSurface()
+        }
+    } else {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.Start
+        ) {
+            cameraSurface()
+            speedSurface()
+            boostSurface()
+        }
+    }
+}
+
+@Composable
 fun RightFlightActionRail(
     telemetry: DroneTelemetry,
     uiState: FlightUiState,
+    mobileGps: MobileGpsState,
     onTakeoffLand: () -> Unit,
     onRth: () -> Unit,
     onCycleCamera: () -> Unit,
+    onActivateLive3D: () -> Unit,
     onCycleMapStyle: () -> Unit,
+    onToggleRings: () -> Unit,
+    onToggleCheckpointGame: () -> Unit,
+    onToggleLiveTracking: () -> Unit,
     onTogglePlanMode: () -> Unit,
     onOpenMissions: () -> Unit,
     onOpenOfflinePackages: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onRequestGpsHome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isAirborne = telemetry.flightState.isAirborne
 
     Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.End
     ) {
         HudActionButton(
@@ -432,16 +611,24 @@ fun RightFlightActionRail(
 
         HudActionButton(
             icon = Icons.Default.Videocam,
-            label = when (uiState.cameraMode) {
-                CameraFollowMode.CHASE_3D -> "CHASE"
-                CameraFollowMode.ORBIT_3D -> "ORBIT"
-                CameraFollowMode.TOP_DOWN -> "TOP"
-            },
+            label = uiState.cameraMode.shortLabel,
             accent = AviationCyan,
             highlighted = false,
             testTagName = "camera_mode_button",
             contentDesc = "Switch 3D camera mode",
             onClick = onCycleCamera
+        )
+
+        HudActionButton(
+            icon = Icons.Default.Explore,
+            label = "LIVE 3D",
+            accent = TelemetryEmerald,
+            highlighted = uiState.cameraMode == CameraFollowMode.LIVE_3D &&
+                (uiState.mapStyle == MapStyleMode.MAPLIBRE_TERRAIN_DEM ||
+                    uiState.mapStyle == MapStyleMode.MAPLIBRE_LIBERTY),
+            testTagName = "live_3d_mode_button",
+            contentDesc = "Open free open-source online map and live 3D follow mode",
+            onClick = onActivateLive3D
         )
 
         HudActionButton(
@@ -452,6 +639,36 @@ fun RightFlightActionRail(
             testTagName = "map_style_button",
             contentDesc = "Switch MapLibre vector or DEM style",
             onClick = onCycleMapStyle
+        )
+
+        HudActionButton(
+            icon = Icons.Default.TripOrigin,
+            label = "RINGS",
+            accent = if (uiState.isRingChallengeActive) TelemetryEmerald else AviationCyan,
+            highlighted = uiState.isRingChallengeActive,
+            testTagName = "rings_challenge_button",
+            contentDesc = "Toggle 3D aerial slalom ring course",
+            onClick = onToggleRings
+        )
+
+        HudActionButton(
+            icon = Icons.Default.Flag,
+            label = "CP",
+            accent = if (uiState.checkpointGame.isActive) TelemetryEmerald else AviationCyan,
+            highlighted = uiState.checkpointGame.isActive,
+            testTagName = "checkpoint_game_button",
+            contentDesc = "Toggle checkpoint, house-landing and pickup game",
+            onClick = onToggleCheckpointGame
+        )
+
+        HudActionButton(
+            icon = Icons.Default.SatelliteAlt,
+            label = if (mobileGps.isTracking) "GPS ON" else "GPS",
+            accent = if (mobileGps.isTracking) AviationCyan else TextPrimaryLight,
+            highlighted = mobileGps.isTracking,
+            testTagName = "live_gps_tracking_button",
+            contentDesc = "Toggle continuous live device GPS tracking (phone marker, not drone)",
+            onClick = onToggleLiveTracking
         )
 
         HudActionButton(
@@ -485,6 +702,13 @@ fun RightFlightActionRail(
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            HudCompactIconButton(
+                icon = Icons.Default.Info,
+                tint = AviationCyan,
+                testTagName = "about_mindsparq_button",
+                contentDesc = "About MindSparQ Education & Technology",
+                onClick = onOpenAbout
+            )
             HudCompactIconButton(
                 icon = Icons.Default.GpsFixed,
                 tint = TelemetryEmerald,
@@ -820,6 +1044,7 @@ private fun PlanActionChip(
 @Composable
 fun SafetyAndStatusBanners(
     telemetry: DroneTelemetry,
+    uiState: FlightUiState,
     statusMessage: String?,
     modifier: Modifier = Modifier
 ) {
@@ -828,6 +1053,21 @@ fun SafetyAndStatusBanners(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        AnimatedVisibility(visible = uiState.isRingChallengeActive, enter = fadeIn(), exit = fadeOut()) {
+            Surface(
+                color = TelemetryEmeraldContainer,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, TelemetryEmerald)
+            ) {
+                Text(
+                    text = "RINGS ${uiState.activeRingIndex + 1}/${uiState.aerialRings.size} · PTS ${uiState.ringScore} · x${uiState.ringCombo.coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TelemetryEmerald,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
+        }
         AnimatedVisibility(visible = telemetry.terrainClearanceWarning, enter = fadeIn(), exit = fadeOut()) {
             AlertBannerPill(
                 text = "LOW TERRAIN CLEARANCE (${telemetry.altitudeMeters.roundToInt()}m AGL)",
@@ -840,6 +1080,13 @@ fun SafetyAndStatusBanners(
                 text = "GEOFENCE LIMIT REACHED",
                 bgColor = AlertRedContainer,
                 accentColor = AlertRed
+            )
+        }
+        AnimatedVisibility(visible = telemetry.outsideOfflineBoundsWarning, enter = fadeIn(), exit = fadeOut()) {
+            AlertBannerPill(
+                text = "OUTSIDE DOWNLOADED OFFLINE AREA",
+                bgColor = CautionAmberContainer,
+                accentColor = CautionAmber
             )
         }
         AnimatedVisibility(

@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "AeroGrid 3D"
 
 include(":app")
+include(":game")

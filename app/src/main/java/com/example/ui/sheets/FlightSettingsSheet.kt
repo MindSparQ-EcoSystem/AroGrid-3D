@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.engine.FlightSettings
+import com.example.engine.FlightSpeedMode
 import com.example.engine.MissionFinishAction
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.AviationCyan
@@ -53,8 +54,10 @@ import kotlin.math.roundToInt
 fun FlightSettingsSheet(
     settings: FlightSettings,
     onUpdateSettings: ((FlightSettings) -> FlightSettings) -> Unit,
+    onSelectSpeedMode: (FlightSpeedMode) -> Unit,
     onSwapBattery: () -> Unit,
     onEmergencyStop: () -> Unit,
+    onOpenAbout: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -155,15 +158,41 @@ fun FlightSettingsSheet(
                 label = "Max Altitude Ceiling (AGL)",
                 valueText = "${settings.maxAltitudeMeters.roundToInt()} m",
                 value = settings.maxAltitudeMeters,
-                range = 30f..120f,
+                range = 50f..2500f,
                 onChange = { v -> onUpdateSettings { it.copy(maxAltitudeMeters = v) } }
             )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Flight Speed & Control Mode",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimaryLight
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FlightSpeedMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.speedMode == mode,
+                            onClick = { onSelectSpeedMode(mode) },
+                            label = {
+                                Text(
+                                    "${mode.label} (${mode.horizontalSpeedMs.toInt()}m/s)",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
 
             SettingSliderRow(
                 label = "Max Horizontal Speed",
                 valueText = "${"%.1f".format(settings.maxHorizontalSpeedMs)} m/s",
                 value = settings.maxHorizontalSpeedMs,
-                range = 6f..22f,
+                range = 10f..240f,
                 onChange = { v -> onUpdateSettings { it.copy(maxHorizontalSpeedMs = v) } }
             )
 
@@ -171,7 +200,7 @@ fun FlightSettingsSheet(
                 label = "Geofence Safety Radius",
                 valueText = "${settings.geofenceRadiusMeters.roundToInt()} m",
                 value = settings.geofenceRadiusMeters,
-                range = 150f..2000f,
+                range = 500f..25000f,
                 onChange = { v -> onUpdateSettings { it.copy(geofenceRadiusMeters = v) } }
             )
 
@@ -251,6 +280,20 @@ fun FlightSettingsSheet(
                     Spacer(Modifier.width(6.dp))
                     Text("Motor Cut", fontWeight = FontWeight.Bold)
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenAbout()
+                },
+                border = BorderStroke(1.dp, AviationCyan.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AviationCyan),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+            ) {
+                Text("About MindSparQ Education & Technology", fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(8.dp))
         }

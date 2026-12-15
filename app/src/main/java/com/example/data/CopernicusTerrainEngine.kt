@@ -9,6 +9,7 @@ import com.example.engine.GeodeticMath
 import com.example.engine.WaypointDraft
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +26,7 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.tan
@@ -90,25 +92,49 @@ object SlippyMapMath {
 class CopernicusTerrainEngine(context: Context) {
 
     private val demCacheDir = File(context.applicationContext.filesDir, "dem_terrarium_cache").apply { mkdirs() }
+    val demCacheDirectoryPath: String get() = demCacheDir.absolutePath
+
+    private val demIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
-    private val tileBitmapCache = object : LruCache<String, Bitmap>(32) {}
+    // Compact 256x256 DEM elevation grid cache (stored in 0.5m units as ShortArray; 96 tiles ≈ 12 MB)
+    private val tileGridCache = object : LruCache<String, ShortArray>(96) {}
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
     private val _demRevision = MutableStateFlow(0L)
     val demRevision: StateFlow<Long> = _demRevision.asStateFlow()
 
+    fun notifyExternalDemTilesCached() {
+        _demRevision.value = _demRevision.value + 1
+    }
+
+    fun prefetchNeighborhood(lat: Double, lng: Double, allowOnline: Boolean) {
+        val demZoom = 12
+        val (_, cx, cy) = SlippyMapMath.latLngToTile(lat, lng, demZoom)
+        val n = 1 shl demZoom
+        for (dx in -1..1) {
+            for (dy in -1..1) {
+                val tx = ((cx + dx) % n + n) % n
+                val ty = (cy + dy).coerceIn(0, n - 1)
+                val key = "$demZoom/$tx/$ty"
+                if (tileGridCache.get(key) == null) {
+                    scheduleDemTileLoad(demZoom, tx, ty, key, allowOnline)
+                }
+            }
+        }
+    }
+
     val nepalSectors: List<NepalFlightSector> = listOf(
         NepalFlightSector(
             id = "butwal_palpa",
-            name = "Butwal & Chure Hills",
-            subtitle = "Terai 150m → Palpa Ridge 1,250m",
-            latitude = 27.7006,
-            longitude = 83.4483,
-            baseElevationMsl = 152f,
+            name = "Butwal City & Chure Hills",
+            subtitle = "City Core 165m → Palpa Ridge 1,250m",
+            latitude = 27.6998,
+            longitude = 83.4652,
+            baseElevationMsl = 165f,
             minLat = 27.64, maxLat = 27.78, minLng = 83.38, maxLng = 83.52
         ),
         NepalFlightSector(
@@ -149,25 +175,22 @@ class CopernicusTerrainEngine(context: Context) {
         lat: Double,
         lng: Double,
         allowOnlineDemFetch: Boolean = false,
-        scope: CoroutineScope? = null
+        @Suppress("UNUSED_PARAMETER") scope: CoroutineScope? = null
     ): Float {
         val demZoom = 12
         val (z, x, y) = SlippyMapMath.latLngToTile(lat, lng, demZoom)
         val key = "$z/$x/$y"
-        val bmp = getOrLoadDemTile(z, x, y, key, allowOnlineDemFetch, scope)
-        if (bmp != null) {
+        val grid = tileGridCache.get(key)
+        if (grid != null && grid.size == 256 * 256) {
             val (wx, wy) = SlippyMapMath.latLngToWorldPixel(lat, lng, demZoom.toDouble(), tileSize = 256.0)
-            val px = (wx - x * 256.0).toInt().coerceIn(0, bmp.width - 1)
-            val py = (wy - y * 256.0).toInt().coerceIn(0, bmp.height - 1)
-            val pixel = bmp.getPixel(px, py)
-            val r = (pixel shr 16) and 0xFF
-            val g = (pixel shr 8) and 0xFF
-            val b = pixel and 0xFF
-            // Standard Terrarium DEM decoding: (R * 256 + G + B / 256) - 32768
-            val meters = (r * 256.0 + g + b / 256.0) - 32768.0
-            if (meters in -50.0..8900.0) {
-                return meters.toFloat()
+            val px = (wx - x * 256.0).toInt().coerceIn(0, 255)
+            val py = (wy - y * 256.0).toInt().coerceIn(0, 255)
+            val meters = grid[py * 256 + px] / 2f
+            if (meters in -50f..8900f) {
+                return meters
             }
+        } else {
+            scheduleDemTileLoad(z, x, y, key, allowOnlineDemFetch)
         }
         return synthesizeNepalTerrainMsl(lat, lng)
     }
@@ -239,54 +262,74 @@ class CopernicusTerrainEngine(context: Context) {
         return samples
     }
 
-    private fun getOrLoadDemTile(
+    private fun scheduleDemTileLoad(
         z: Int,
         x: Int,
         y: Int,
         key: String,
-        allowOnlineDemFetch: Boolean,
-        scope: CoroutineScope?
-    ): Bitmap? {
-        tileBitmapCache.get(key)?.let { return it }
-
-        val file = File(demCacheDir, "$z/$x/$y.png")
-        if (file.exists() && file.length() > 0) {
-            val bmp = BitmapFactory.decodeFile(file.absolutePath)
-            if (bmp != null) {
-                tileBitmapCache.put(key, bmp)
-                return bmp
-            }
-        }
-
-        if (allowOnlineDemFetch && scope != null && inFlight.add(key)) {
-            scope.launch(Dispatchers.IO) {
-                try {
+        allowOnlineDemFetch: Boolean
+    ) {
+        if (!inFlight.add(key)) return
+        demIoScope.launch {
+            try {
+                val file = File(demCacheDir, "$z/$x/$y.png")
+                val decodedBitmap: Bitmap? = if (file.exists() && file.length() > 0L) {
+                    BitmapFactory.decodeFile(file.absolutePath)
+                } else if (allowOnlineDemFetch) {
                     val url = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
                     val request = Request.Builder()
                         .url(url)
                         .header("User-Agent", "AeroGrid3D-OpenDEM/1.0")
                         .build()
+                    var bmp: Bitmap? = null
                     httpClient.newCall(request).execute().use { resp ->
                         if (resp.isSuccessful) {
                             val bytes = resp.body?.bytes()
                             if (bytes != null && bytes.isNotEmpty()) {
                                 file.parentFile?.mkdirs()
                                 file.writeBytes(bytes)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { decoded ->
-                                    tileBitmapCache.put(key, decoded)
-                                    _demRevision.value = _demRevision.value + 1
-                                }
+                                bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                             }
                         }
                     }
-                } catch (_: Exception) {
-                    // Fallback seamlessly to local calibrated Nepal DEM
-                } finally {
-                    inFlight.remove(key)
+                    bmp
+                } else {
+                    null
                 }
+
+                if (decodedBitmap != null) {
+                    val grid = decodeTerrariumBitmapToGrid(decodedBitmap)
+                    decodedBitmap.recycle()
+                    tileGridCache.put(key, grid)
+                    _demRevision.value = _demRevision.value + 1
+                }
+            } catch (_: Exception) {
+                // Fallback seamlessly to local calibrated Nepal DEM
+            } finally {
+                inFlight.remove(key)
             }
         }
-        return null
+    }
+
+    private fun decodeTerrariumBitmapToGrid(bmp: Bitmap): ShortArray {
+        val w = bmp.width
+        val h = bmp.height
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val grid = ShortArray(256 * 256)
+        for (py in 0 until 256) {
+            val sy = (py * h / 256).coerceIn(0, h - 1)
+            for (px in 0 until 256) {
+                val sx = (px * w / 256).coerceIn(0, w - 1)
+                val pixel = pixels[sy * w + sx]
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                val meters = (r * 256.0 + g + b / 256.0) - 32768.0
+                grid[py * 256 + px] = (meters * 2.0).roundToInt().coerceIn(-32000, 32000).toShort()
+            }
+        }
+        return grid
     }
 
     /**

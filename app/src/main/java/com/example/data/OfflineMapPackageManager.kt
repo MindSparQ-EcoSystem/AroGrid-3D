@@ -16,8 +16,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 
 enum class OfflinePackageFormat(val id: String, val label: String) {
     PMTILES("PMTILES", "PMTiles v3"),
@@ -35,6 +40,115 @@ data class PackageImportResult(
     val message: String,
     val entity: OfflinePackageEntity? = null
 )
+
+enum class PmTilesVectorSchema {
+    OPENMAPTILES,
+    PROTOMAPS
+}
+
+data class PmTilesMetadata(
+    val version: Int,
+    val minZoom: Int,
+    val maxZoom: Int,
+    val minLat: Double,
+    val maxLat: Double,
+    val minLng: Double,
+    val maxLng: Double,
+    val title: String?,
+    val attribution: String?,
+    val schema: PmTilesVectorSchema
+)
+
+object PmTilesHeaderParser {
+    fun parse(file: File): PmTilesMetadata? {
+        if (!file.exists() || file.length() < 127L) return null
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val header = ByteArray(127)
+                raf.readFully(header)
+                val magic = String(header, 0, 7, Charsets.US_ASCII)
+                if (magic != "PMTiles") return null
+                val version = header[7].toInt() and 0xFF
+                if (version != 3) {
+                    return PmTilesMetadata(
+                        version = version,
+                        minZoom = 6,
+                        maxZoom = 16,
+                        minLat = 26.35, maxLat = 30.45, minLng = 80.05, maxLng = 88.20,
+                        title = null,
+                        attribution = null,
+                        schema = PmTilesVectorSchema.OPENMAPTILES
+                    )
+                }
+
+                val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+                val jsonOffset = buf.getLong(24)
+                val jsonLength = buf.getLong(32)
+                val internalCompression = header[97].toInt() and 0xFF
+                val minZoom = (header[100].toInt() and 0xFF).coerceIn(0, 22)
+                val maxZoom = (header[101].toInt() and 0xFF).coerceIn(minZoom, 22)
+
+                var minLng = buf.getInt(102) / 10_000_000.0
+                var minLat = buf.getInt(106) / 10_000_000.0
+                var maxLng = buf.getInt(110) / 10_000_000.0
+                var maxLat = buf.getInt(114) / 10_000_000.0
+
+                val validBounds = maxLat > minLat && maxLng > minLng &&
+                    minLat >= -85.5 && maxLat <= 85.5 && minLng >= -180.0 && maxLng <= 180.0
+                if (!validBounds) {
+                    minLat = 26.35; maxLat = 30.45; minLng = 80.05; maxLng = 88.20
+                }
+
+                var title: String? = null
+                var attribution: String? = null
+                var schema = PmTilesVectorSchema.OPENMAPTILES
+
+                if (jsonOffset >= 127L && jsonLength in 2L..(512L * 1024L) && jsonOffset + jsonLength <= file.length()) {
+                    val rawMeta = ByteArray(jsonLength.toInt())
+                    raf.seek(jsonOffset)
+                    raf.readFully(rawMeta)
+                    val isGzip = internalCompression == 2 ||
+                        (rawMeta.size >= 2 && rawMeta[0] == 0x1f.toByte() && rawMeta[1] == 0x8b.toByte())
+                    val jsonText = if (isGzip) {
+                        GZIPInputStream(ByteArrayInputStream(rawMeta)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    } else {
+                        String(rawMeta, Charsets.UTF_8)
+                    }
+                    schema = detectSchemaFromMetadataJson(jsonText)
+                    title = extractJsonString(jsonText, "name")
+                    attribution = extractJsonString(jsonText, "attribution")
+                }
+
+                PmTilesMetadata(
+                    version = version,
+                    minZoom = minZoom,
+                    maxZoom = maxZoom,
+                    minLat = minLat,
+                    maxLat = maxLat,
+                    minLng = minLng,
+                    maxLng = maxLng,
+                    title = title,
+                    attribution = attribution,
+                    schema = schema
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun detectSchemaFromMetadataJson(jsonText: String): PmTilesVectorSchema {
+        val lower = jsonText.lowercase()
+        val hasProtomaps = lower.contains("\"earth\"") || lower.contains("\"roads\"") || lower.contains("protomaps")
+        val hasOmt = lower.contains("\"transportation\"") || lower.contains("openmaptiles")
+        return if (hasProtomaps && !hasOmt) PmTilesVectorSchema.PROTOMAPS else PmTilesVectorSchema.OPENMAPTILES
+    }
+
+    private fun extractJsonString(json: String, key: String): String? {
+        val regex = Regex("\"$key\"\\s*:\\s*\"([^\"]+)\"")
+        return regex.find(json)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+}
 
 /**
  * Legal Offline Map Package Manager (Zero Public Tile Scraping!):
@@ -127,25 +241,25 @@ class OfflineMapPackageManager(context: Context) {
         sizeBytes: Long,
         hashHex: String
     ): OfflinePackageEntity? {
-        if (sizeBytes < 127L) return null
-        val header = ByteArray(8)
-        file.inputStream().use { it.read(header) }
-        val magic = String(header, 0, 7, Charsets.US_ASCII)
-        if (magic != "PMTiles") return null
-
-        val cleanTitle = displayName.removeSuffix(".pmtiles").replace('_', ' ')
+        val meta = PmTilesHeaderParser.parse(file) ?: return null
+        val cleanTitle = meta.title ?: displayName.removeSuffix(".pmtiles").replace('_', ' ')
+        val attribution = meta.attribution ?: "© OpenStreetMap contributors · PMTiles Local"
         return OfflinePackageEntity(
             name = cleanTitle,
             format = OfflinePackageFormat.PMTILES.id,
             filePath = file.absolutePath,
-            attribution = "© OpenStreetMap contributors · PMTiles Local",
-            minLat = 26.35, maxLat = 30.45, minLng = 80.05, maxLng = 88.20,
-            minZoom = 6, maxZoom = 16,
+            attribution = attribution,
+            minLat = meta.minLat,
+            maxLat = meta.maxLat,
+            minLng = meta.minLng,
+            maxLng = meta.maxLng,
+            minZoom = meta.minZoom,
+            maxZoom = meta.maxZoom,
             sizeBytes = sizeBytes,
             tileCount = 0,
             integritySha256 = hashHex,
             isBuiltIn = false,
-            status = "VERIFIED"
+            status = "VERIFIED (${meta.schema.name})"
         )
     }
 
@@ -238,9 +352,26 @@ class OfflineMapPackageManager(context: Context) {
 
     /**
      * Builds a MapLibre Style JSON string pointing directly to a local .pmtiles archive via pmtiles://.
+     * Auto-detects Protomaps vs OpenMapTiles vector layer schema from PMTiles v3 metadata.
      */
     fun buildLocalPmTilesStyleJson(pkg: OfflinePackageEntity): String {
         val pmUrl = "pmtiles://file://${pkg.filePath}"
+        val schema = PmTilesHeaderParser.parse(File(pkg.filePath))?.schema ?: PmTilesVectorSchema.OPENMAPTILES
+        val roadsLayer = if (schema == PmTilesVectorSchema.PROTOMAPS) "roads" else "transportation"
+        val buildingsLayer = if (schema == PmTilesVectorSchema.PROTOMAPS) "buildings" else "building"
+        val earthLayerBlock = if (schema == PmTilesVectorSchema.PROTOMAPS) {
+            """
+            {
+              "id": "earth",
+              "type": "fill",
+              "source": "local_pmtiles",
+              "source-layer": "earth",
+              "paint": { "fill-color": "#0D1522" }
+            },
+            """.trimIndent()
+        } else {
+            ""
+        }
         return """
         {
           "version": 8,
@@ -258,6 +389,7 @@ class OfflineMapPackageManager(context: Context) {
               "type": "background",
               "paint": { "background-color": "#0A0F18" }
             },
+            $earthLayerBlock
             {
               "id": "water",
               "type": "fill",
@@ -276,16 +408,16 @@ class OfflineMapPackageManager(context: Context) {
               "id": "roads",
               "type": "line",
               "source": "local_pmtiles",
-              "source-layer": "transportation",
-              "paint": { "line-color": "#2C4563", "line-width": 1.6 }
+              "source-layer": "$roadsLayer",
+              "paint": { "line-color": "#385A82", "line-width": 1.8 }
             },
             {
               "id": "buildings",
               "type": "fill-extrusion",
               "source": "local_pmtiles",
-              "source-layer": "building",
+              "source-layer": "$buildingsLayer",
               "paint": {
-                "fill-extrusion-color": "#1A2B40",
+                "fill-extrusion-color": "#1E334D",
                 "fill-extrusion-height": 12,
                 "fill-extrusion-opacity": 0.85
               }

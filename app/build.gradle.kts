@@ -126,6 +126,8 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.maplibre.android.sdk)
+  implementation(libs.androidx.work.runtime.ktx)
+  implementation(project(":game"))
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
