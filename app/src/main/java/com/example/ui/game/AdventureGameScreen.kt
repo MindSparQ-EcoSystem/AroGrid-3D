@@ -217,7 +217,6 @@ fun AdventureGameScreen(
                 StatChip("Score", session.score.toString(), TelemetryEmerald)
                 StatChip("Lives", session.lives.toString(), if (session.lives <= 1) Color(0xFFFF8A80) else AviationCyan)
                 StatChip("CP", "${session.completedCheckpointIds.size}/${world.checkpoints.size}", CautionAmber)
-                StatChip("Items", "${session.collectedIds.size}/${world.collectibles.size}", Color(0xFFCE93D8))
             }
 
             Spacer(Modifier.height(8.dp))
@@ -227,7 +226,19 @@ fun AdventureGameScreen(
                     Text(ui.statusMessage, color = TextSecondaryMuted, style = MaterialTheme.typography.bodySmall)
                     val cp = currentCheckpoint
                     if (cp != null) {
-                        Text("Target: ${cp.name} (${cp.type.name}) radius ${cp.radiusMeters.toInt()}m", color = AviationCyan, style = MaterialTheme.typography.labelSmall)
+                        val guidance = when (cp.type) {
+                            GameCheckpointType.LANDING -> "Slow down and enter landing pad safely."
+                            GameCheckpointType.TASK -> "Reach station, then complete task."
+                            GameCheckpointType.COLLECTION -> "Collect required items, then reach checkpoint."
+                            GameCheckpointType.COMBAT -> "Avoid threats and clear objective."
+                            else -> "Fly to marker."
+                        }
+                        Text(
+                            "Next: ${cp.name} • $guidance" +
+                                if (cp.maxSpeedMps < 100f) " (max ${"%.1f".format(cp.maxSpeedMps)} m/s)" else "",
+                            color = AviationCyan,
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
                 }
             }
@@ -252,7 +263,7 @@ fun AdventureGameScreen(
                     if (isPaused) {
                         Button(onClick = { viewModel.resume() }, colors = ButtonDefaults.buttonColors(containerColor = TelemetryEmerald, contentColor = CockpitObsidian)) { Text("Resume", fontWeight = FontWeight.Bold) }
                     }
-                    if (isRunning) {
+                    if (isRunning && (currentCheckpoint?.type == GameCheckpointType.COMBAT || session.enemies.any { !it.defeated })) {
                         OutlinedButton(onClick = { viewModel.fire() }, border = BorderStroke(1.dp, CautionAmber.copy(alpha = 0.8f))) {
                             Text("Fire", color = CautionAmber)
                         }
