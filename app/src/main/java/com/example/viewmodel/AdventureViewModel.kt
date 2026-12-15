@@ -200,6 +200,10 @@ class AdventureViewModel(application: Application) : AndroidViewModel(applicatio
         engine.completeTask(taskId)
     }
 
+    fun fire() {
+        engine.fireProjectile()
+    }
+
     private fun ensureTicker() {
         if (tickerJob?.isActive == true) return
         tickerJob = viewModelScope.launch {

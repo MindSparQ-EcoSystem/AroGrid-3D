@@ -58,6 +58,7 @@ data class EnemyDefinition(
     val patrolRadiusMeters: Float = 24f,
     val speedMps: Float = 4f,
     val damage: Int = 1,
+    val hp: Int = 2,
     val behavior: EnemyBehavior = EnemyBehavior.PATROL
 )
 
@@ -65,7 +66,15 @@ data class EnemyRuntimeState(
     val id: String,
     val position: GameVec2,
     val headingDeg: Float = 0f,
+    val hp: Int = 2,
     val defeated: Boolean = false
+)
+
+data class ProjectileState(
+    val id: Int,
+    val position: GameVec2,
+    val velocity: GameVec2,
+    val ttlMs: Long = 1200L
 )
 
 data class GameCollectible(
@@ -103,6 +112,7 @@ data class GameSessionState(
     val completedTaskIds: Set<String> = emptySet(),
     val collectedIds: Set<String> = emptySet(),
     val enemies: List<EnemyRuntimeState> = emptyList(),
+    val projectiles: List<ProjectileState> = emptyList(),
     val score: Int = 0,
     val lives: Int = 3,
     val elapsedMs: Long = 0L,

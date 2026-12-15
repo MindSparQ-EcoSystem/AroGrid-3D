@@ -75,48 +75,77 @@ fun AdventureGameScreen(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val worldRadius = world.boundsMeters
-            val scale = min(w, h) * 0.42f / worldRadius
             val cx = w / 2f
-            val cy = h * 0.52f
+            val horizonY = h * 0.30f
+            val groundY = h * 0.86f
+            val camHeight = 220f
+            val camDist = 260f
+            val yawRad = Math.toRadians((session.player.headingDeg).toDouble())
 
-            fun mapX(xMeters: Float): Float = cx + xMeters * scale
-            fun mapY(yMeters: Float): Float = cy - yMeters * scale
+            fun project(wx: Float, wy: Float, wz: Float = 0f): Offset? {
+                val dx = (wx - session.player.position.xMeters).toDouble()
+                val dy = (wy - session.player.position.yMeters).toDouble()
+                val cosY = cos(-yawRad)
+                val sinY = sin(-yawRad)
+                val rx = (dx * cosY - dy * sinY).toFloat()
+                val ry = (dx * sinY + dy * cosY).toFloat() // forward
+                val depth = ry + camDist
+                if (depth < 30f) return null
+                val scale = (camHeight * 1.8f) / depth
+                val sx = cx + rx * scale
+                val sy = groundY - (wz + 20f) * scale - (ry * scale * 0.18f)
+                return Offset(sx, sy.coerceIn(horizonY - 40f, h + 40f))
+            }
 
-            drawRect(color = Color(0xFF102235))
-            drawCircle(color = Color(0xFF16324A), radius = worldRadius * scale, center = Offset(cx, cy))
-            drawCircle(
-                color = AviationCyan.copy(alpha = 0.25f),
-                radius = worldRadius * scale,
-                center = Offset(cx, cy),
-                style = Stroke(width = 2f)
-            )
+            drawRect(color = Color(0xFF0A1622))
+            drawRect(color = Color(0xFF102235), topLeft = Offset(0f, horizonY), size = androidx.compose.ui.geometry.Size(w, groundY - horizonY))
+            drawLine(Color(0xFF2D5B7A), Offset(0f, horizonY), Offset(w, horizonY), strokeWidth = 2f)
+
+            for (i in -6..6) {
+                val x = i * 40f
+                val p1 = project(session.player.position.xMeters + x, session.player.position.yMeters - 80f, 0f)
+                val p2 = project(session.player.position.xMeters + x, session.player.position.yMeters + 520f, 0f)
+                if (p1 != null && p2 != null) drawLine(Color(0xFF1A3A52), p1, p2, strokeWidth = 1f)
+            }
+            for (i in 0..12) {
+                val y = session.player.position.yMeters - 80f + i * 50f
+                val p1 = project(session.player.position.xMeters - 260f, y, 0f)
+                val p2 = project(session.player.position.xMeters + 260f, y, 0f)
+                if (p1 != null && p2 != null) drawLine(Color(0xFF1A3A52), p1, p2, strokeWidth = 1f)
+            }
 
             world.checkpoints.forEachIndexed { index, cp ->
-                val center = Offset(mapX(cp.position.xMeters), mapY(cp.position.yMeters))
+                val base = project(cp.position.xMeters, cp.position.yMeters, 0f) ?: return@forEachIndexed
+                val top = project(cp.position.xMeters, cp.position.yMeters, 36f) ?: base
                 val isCompleted = cp.id in session.completedCheckpointIds
                 val isCurrent = index == session.checkpointIndex
                 val color = when {
                     isCompleted -> TelemetryEmerald
                     isCurrent -> CautionAmber
-                    else -> TextSecondaryMuted.copy(alpha = 0.5f)
+                    else -> TextSecondaryMuted.copy(alpha = 0.55f)
                 }
-                drawCircle(color = color.copy(alpha = if (isCurrent) 0.18f else 0.10f), radius = cp.radiusMeters * scale, center = center)
-                drawCircle(color = color, radius = cp.radiusMeters * scale, center = center, style = Stroke(width = if (isCurrent) 3f else 1.5f))
-                drawCircle(color = color, radius = if (isCurrent) 8f else 5f, center = center)
-            }
-
-            // enemies
-            session.enemies.forEach { enemy ->
-                val e = Offset(mapX(enemy.position.xMeters), mapY(enemy.position.yMeters))
-                val color = if (enemy.defeated) TextSecondaryMuted.copy(alpha = 0.35f) else Color(0xFFFF6E6E)
-                drawCircle(color = color.copy(alpha = 0.18f), radius = 14f, center = e)
-                drawCircle(color = color, radius = 7f, center = e)
+                val radius = ((cp.radiusMeters * (camHeight * 1.2f)) / ((cp.position.yMeters - session.player.position.yMeters) + camDist).coerceAtLeast(40f)).coerceIn(10f, 90f)
+                drawOval(color = color.copy(alpha = if (isCurrent) 0.18f else 0.08f), topLeft = Offset(base.x - radius, base.y - radius * 0.35f), size = androidx.compose.ui.geometry.Size(radius * 2, radius * 0.7f))
+                drawOval(color = color, topLeft = Offset(base.x - radius, base.y - radius * 0.35f), size = androidx.compose.ui.geometry.Size(radius * 2, radius * 0.7f), style = Stroke(width = if (isCurrent) 3f else 1.5f))
+                drawLine(color, base, top, strokeWidth = if (isCurrent) 4f else 2f)
+                drawCircle(color = color.copy(alpha = 0.9f), radius = if (isCurrent) 7f else 4f, center = top)
+                if (isCurrent) {
+                    val left = project(cp.position.xMeters - 8f, cp.position.yMeters, 24f)
+                    val right = project(cp.position.xMeters + 8f, cp.position.yMeters, 24f)
+                    val lBase = project(cp.position.xMeters - 8f, cp.position.yMeters, 0f)
+                    val rBase = project(cp.position.xMeters + 8f, cp.position.yMeters, 0f)
+                    if (left != null && right != null && lBase != null && rBase != null) {
+                        drawLine(color, lBase, left, strokeWidth = 3f)
+                        drawLine(color, rBase, right, strokeWidth = 3f)
+                        drawLine(color, left, right, strokeWidth = 3f)
+                    }
+                }
             }
 
             world.collectibles.forEach { item ->
                 if (item.id in session.collectedIds) return@forEach
-                val c = Offset(mapX(item.position.xMeters), mapY(item.position.yMeters))
+                val bob = (kotlin.math.sin((session.elapsedMs / 220.0) + item.position.xMeters) * 4f).toFloat()
+                val base = project(item.position.xMeters, item.position.yMeters, 10f + bob) ?: return@forEach
                 val color = when (item.type) {
                     GameCollectibleType.FRUIT -> TelemetryEmerald
                     GameCollectibleType.GOLDEN_FRUIT -> CautionAmber
@@ -127,25 +156,38 @@ fun AdventureGameScreen(
                     GameCollectibleType.MAGNET -> Color(0xFFCE93D8)
                     GameCollectibleType.STAR -> Color(0xFFFFD54F)
                 }
-                drawCircle(color = color.copy(alpha = 0.22f), radius = item.radiusMeters * scale, center = c)
-                drawCircle(color = color, radius = 6f, center = c)
+                drawCircle(color = color.copy(alpha = 0.22f), radius = 12f, center = base)
+                drawCircle(color = color, radius = 6f, center = base)
             }
 
-            val p = Offset(mapX(session.player.position.xMeters), mapY(session.player.position.yMeters))
-            drawCircle(color = AviationCyan.copy(alpha = 0.25f), radius = 18f, center = p)
-            drawCircle(color = AviationCyan, radius = 9f, center = p)
-            val headingRad = Math.toRadians(session.player.headingDeg.toDouble() - 90.0)
-            drawLine(
-                color = Color.White,
-                start = p,
-                end = Offset(p.x + cos(headingRad).toFloat() * 22f, p.y + sin(headingRad).toFloat() * 22f),
-                strokeWidth = 3f,
-                cap = StrokeCap.Round
-            )
+            session.enemies.forEach { enemy ->
+                val base = project(enemy.position.xMeters, enemy.position.yMeters, 0f) ?: return@forEach
+                val top = project(enemy.position.xMeters, enemy.position.yMeters, 18f) ?: base
+                val color = if (enemy.defeated) TextSecondaryMuted.copy(alpha = 0.35f) else Color(0xFFFF6E6E)
+                drawLine(color, base, top, strokeWidth = 3f)
+                drawCircle(color = color.copy(alpha = 0.25f), radius = 14f, center = top)
+                drawCircle(color = color, radius = 7f, center = top)
+            }
+
+            session.projectiles.forEach { pr ->
+                val pz = project(pr.position.xMeters, pr.position.yMeters, 14f) ?: return@forEach
+                drawCircle(color = Color(0xFFFFF176), radius = 5f, center = pz)
+            }
+
+            val pBase = project(session.player.position.xMeters, session.player.position.yMeters, 0f)
+            val pTop = project(session.player.position.xMeters, session.player.position.yMeters, 18f)
+            if (pBase != null && pTop != null) {
+                drawCircle(color = AviationCyan.copy(alpha = 0.18f), radius = 20f, center = pBase)
+                drawLine(AviationCyan, pBase, pTop, strokeWidth = 3f)
+                drawCircle(color = AviationCyan, radius = 10f, center = pTop)
+                drawLine(Color.White.copy(alpha = 0.9f), Offset(pTop.x - 10f, pTop.y), Offset(pTop.x + 10f, pTop.y), strokeWidth = 2.5f)
+                drawLine(Color.White.copy(alpha = 0.9f), Offset(pTop.x, pTop.y - 5f), Offset(pTop.x, pTop.y + 5f), strokeWidth = 2.5f)
+            }
 
             if (currentCheckpoint != null && session.status == GameState.RUNNING) {
-                val t = Offset(mapX(currentCheckpoint.position.xMeters), mapY(currentCheckpoint.position.yMeters))
-                drawLine(color = CautionAmber.copy(alpha = 0.35f), start = p, end = t, strokeWidth = 2f)
+                val t = project(currentCheckpoint.position.xMeters, currentCheckpoint.position.yMeters, 10f)
+                val p = project(session.player.position.xMeters, session.player.position.yMeters, 18f)
+                if (t != null && p != null) drawLine(CautionAmber.copy(alpha = 0.35f), p, t, strokeWidth = 2f)
             }
         }
 
@@ -209,6 +251,11 @@ fun AdventureGameScreen(
                     }
                     if (isPaused) {
                         Button(onClick = { viewModel.resume() }, colors = ButtonDefaults.buttonColors(containerColor = TelemetryEmerald, contentColor = CockpitObsidian)) { Text("Resume", fontWeight = FontWeight.Bold) }
+                    }
+                    if (isRunning) {
+                        OutlinedButton(onClick = { viewModel.fire() }, border = BorderStroke(1.dp, CautionAmber.copy(alpha = 0.8f))) {
+                            Text("Fire", color = CautionAmber)
+                        }
                     }
                     if (isRunning && currentCheckpoint?.taskId != null && currentCheckpoint.type == GameCheckpointType.TASK) {
                         OutlinedButton(onClick = { viewModel.completeCurrentTask() }) { Text("Complete Task", color = AviationCyan) }

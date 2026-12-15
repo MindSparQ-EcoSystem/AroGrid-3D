@@ -213,4 +213,34 @@ class GameSessionEngineTest {
         assertEquals(0, state.lives)
         assertEquals(GameState.DEFEAT, state.status)
     }
+
+    @Test
+    fun `projectile can defeat enemy and award score`() {
+        val enemy = com.mindsparq.agame.model.EnemyDefinition(
+            id = "e1",
+            name = "Scout",
+            position = GameVec2(0f, 20f),
+            patrolRadiusMeters = 0f,
+            speedMps = 0f,
+            damage = 1,
+            hp = 1
+        )
+        val w = GameWorld(
+            id = "proj_world",
+            seed = 1L,
+            checkpoints = listOf(GameCheckpoint("g", "G", GameVec2(500f, 500f), 10f, GameCheckpointType.GATE)),
+            collectibles = emptyList(),
+            enemies = listOf(enemy),
+            boundsMeters = 500f
+        )
+        val engine = GameSessionEngine(w)
+        engine.start()
+        engine.updatePlayer(GameVec2(0f, 0f), 0f) // facing north (+y)
+        engine.fireProjectile()
+        // advance ticks so projectile reaches enemy
+        repeat(60) { engine.tick(16L) }
+        val state = engine.state.value
+        assertTrue(state.enemies.first().defeated)
+        assertTrue(state.score >= 75)
+    }
 }

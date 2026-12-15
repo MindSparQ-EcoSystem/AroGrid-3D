@@ -8,6 +8,7 @@ import com.mindsparq.agame.model.GameSessionState
 import com.mindsparq.agame.model.GameVec2
 import com.mindsparq.agame.model.GameWorld
 import com.mindsparq.agame.model.PlayerSnapshot
+import com.mindsparq.agame.model.ProjectileState
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -45,7 +46,8 @@ class GameSessionEngine(
         completedCheckpointIds = emptySet(),
         completedTaskIds = emptySet(),
         collectedIds = emptySet(),
-        enemies = world.enemies.map { EnemyRuntimeState(id = it.id, position = it.position) },
+        enemies = world.enemies.map { EnemyRuntimeState(id = it.id, position = it.position, hp = it.hp) },
+        projectiles = emptyList(),
         score = 0,
         lives = maxLives.coerceAtLeast(1),
         elapsedMs = 0L,
@@ -81,8 +83,9 @@ class GameSessionEngine(
             collectedIds = saved.collectedIds.filter { id -> world.collectibles.any { it.id == id } }.toSet(),
             completedCheckpointIds = saved.completedCheckpointIds.filter { id -> world.checkpoints.any { it.id == id } }.toSet(),
             enemies = world.enemies.map { def ->
-                saved.enemies.firstOrNull { it.id == def.id } ?: com.mindsparq.agame.model.EnemyRuntimeState(def.id, def.position)
+                saved.enemies.firstOrNull { it.id == def.id } ?: com.mindsparq.agame.model.EnemyRuntimeState(def.id, def.position, hp = def.hp)
             },
+            projectiles = emptyList(),
             status = when (saved.status) {
                 GameState.VICTORY, GameState.DEFEAT, GameState.PAUSED, GameState.MENU, GameState.RUNNING -> saved.status
             }
@@ -125,6 +128,7 @@ class GameSessionEngine(
                 elapsedMs = next.elapsedMs + clock.fixedStepMs,
                 tickCount = next.tickCount + 1L
             )
+            next = advanceProjectiles(next, clock.fixedStepMs)
             next = advanceEnemies(next, clock.fixedStepMs)
         }
         _state.value = next
@@ -134,12 +138,67 @@ class GameSessionEngine(
         }
     }
 
+    fun fireProjectile() {
+        val current = _state.value
+        if (current.status != GameState.RUNNING) return
+        // headingDeg: 0=north(+y), 90=east(+x)
+        val headingRad = Math.toRadians(current.player.headingDeg.toDouble())
+        val speed = 42f
+        val vel = GameVec2((sin(headingRad) * speed).toFloat(), (cos(headingRad) * speed).toFloat())
+        val start = GameVec2(
+            current.player.position.xMeters + vel.xMeters * 0.05f,
+            current.player.position.yMeters + vel.yMeters * 0.05f
+        )
+        val projectile = ProjectileState(
+            id = (current.tickCount % 100000).toInt() + current.projectiles.size + 1,
+            position = start,
+            velocity = vel,
+            ttlMs = 1200L
+        )
+        _state.value = current.copy(projectiles = (current.projectiles + projectile).takeLast(12))
+    }
+
+    private fun advanceProjectiles(state: GameSessionState, stepMs: Long): GameSessionState {
+        if (state.projectiles.isEmpty()) return state
+        val dtSec = stepMs / 1000f
+        val moved = state.projectiles.mapNotNull { p ->
+            val ttl = p.ttlMs - stepMs
+            if (ttl <= 0) return@mapNotNull null
+            val nx = p.position.xMeters + p.velocity.xMeters * dtSec
+            val ny = p.position.yMeters + p.velocity.yMeters * dtSec
+            if (kotlin.math.abs(nx) > world.boundsMeters + 30f || kotlin.math.abs(ny) > world.boundsMeters + 30f) return@mapNotNull null
+            p.copy(position = GameVec2(nx, ny), ttlMs = ttl)
+        }.toMutableList()
+
+        var enemies = state.enemies
+        var score = state.score
+        val survivors = mutableListOf<ProjectileState>()
+        for (p in moved) {
+            var hit = false
+            enemies = enemies.map { e ->
+                if (hit || e.defeated) return@map e
+                if (p.position.distanceTo(e.position) <= 9f) {
+                    hit = true
+                    val hp = (e.hp - 1).coerceAtLeast(0)
+                    if (hp == 0) {
+                        score += 75
+                        e.copy(hp = 0, defeated = true)
+                    } else {
+                        e.copy(hp = hp)
+                    }
+                } else e
+            }
+            if (!hit) survivors += p
+        }
+        return state.copy(projectiles = survivors, enemies = enemies, score = score)
+    }
+
     private fun advanceEnemies(state: GameSessionState, stepMs: Long): GameSessionState {
         if (state.status != GameState.RUNNING || world.enemies.isEmpty()) return state
         val dtSec = stepMs / 1000f
         var nextState = state
         val updated = world.enemies.map { def ->
-            val runtime = nextState.enemies.firstOrNull { it.id == def.id } ?: EnemyRuntimeState(def.id, def.position)
+            val runtime = nextState.enemies.firstOrNull { it.id == def.id } ?: EnemyRuntimeState(def.id, def.position, hp = def.hp)
             if (runtime.defeated) return@map runtime
             // simple patrol around spawn, chase a bit when player is near
             val target = if (state.player.position.distanceTo(runtime.position) < def.patrolRadiusMeters * 1.5f) {
@@ -169,7 +228,7 @@ class GameSessionEngine(
                     nextState = nextState.copy(status = GameState.DEFEAT)
                     emit(GameEvent.LevelFailed(world.id, "enemy_${def.id}", nextState.elapsedMs))
                 }
-                return@map moved.copy(defeated = true, position = def.position) // simple hit/reset enemy
+                return@map moved.copy(hp = def.hp, position = def.position) // hit: player damaged, enemy resets to spawn
             }
             moved
         }
