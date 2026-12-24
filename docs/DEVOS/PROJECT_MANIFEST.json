@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "organization": "MindSparQ-EcoSystem",
+  "repository": "AroGrid-3D",
+  "visibility": "PUBLIC",
+  "description": "Offline-first 3D drone flight simulator and Ground Control Station with Google Maps, local cached map tiles, Mode 2 dual joysticks, waypoint auto-flight, and live aviation HUD.",
+  "primary_language": "Kotlin",
+  "default_branch": "main",
+  "topics": [
+    "android",
+    "kotlin",
+    "robotics",
+    "simulation"
+  ],
+  "status": "Initial integration; project audit pending",
+  "preserve_existing_architecture": true,
+  "audit_before_modification": true,
+  "no_secrets_in_git": true,
+  "production_deployment_requires_approval": true
+}
